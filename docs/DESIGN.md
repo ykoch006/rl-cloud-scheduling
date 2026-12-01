@@ -61,8 +61,8 @@ A scheduler is any object with:
 - `choose(candidates, servers) -> (job, server) | None`.
 
 Choosing one placement at a time, against a window that is refreshed after
-every placement, is the same decision loop the planned RL environment will
-use, so heuristics and learned policies face the same choices.
+every placement, is the same decision loop the Gymnasium environment uses
+(below), so heuristics and learned policies face the same choices.
 
 ## Candidate window
 
@@ -192,3 +192,115 @@ servers. They are chosen so that some jobs wait for CPU (job 6), some wait
 for memory (jobs 5 and 8), and some later, smaller jobs start before earlier
 larger ones (jobs 7 and 9). `tests/test_simulator.py` checks every job's
 server, start and completion time against a hand-worked trace.
+
+## Gymnasium environment
+
+`env/gym_env.py` defines `CloudSchedulingEnv(profile, horizon, drain)`. It
+drives the existing `Simulator` through the same tick phases that
+`Simulator.step` uses (`start_tick`, `candidate_window`, `place`,
+`finish_tick`), so an agent's placements, the metrics and the event log come
+from the same code as the heuristics'. It always uses the five reference
+servers (`reference_servers` in `env/workload_generator.py`, shared with the
+runner) and the shared `FEASIBLE` window. Strict FCFS needs the
+head-of-queue window, so it stays a separate reference policy run only by
+the comparison runner. The reward is a constant 0.0 until reward design is
+done.
+
+### Reset
+
+`reset(seed=s)` seeds Gymnasium's RNG and generates the workload with
+`profile_config(profile, s, horizon)`, so env seed `s` gives the same jobs as
+`python -m evaluation.runner --seeds s`. `reset()` without a seed takes the
+next workload seed from the env's RNG. Every reset builds new servers, jobs
+and a new simulator. `info["workload_seed"]` gives the seed that was used.
+
+### Actions
+
+`Discrete(26)`. Action `a < 25` places window slot `a // 5` on server
+`a % 5` (servers in cluster order, ids 1-5); action 25 is no-op.
+`env.action_masks()` and `info["action_mask"]` give a boolean mask of
+placements that fit right now. No-op is always allowed. Every job in the
+window fits on at least one server, so each filled slot has at least one
+allowed action.
+
+| Action | Effect |
+|---|---|
+| allowed placement | job starts; the window is rebuilt; time does not move if the window is still non-empty |
+| no-op | scheduling stops for this tick, like a heuristic returning `None` |
+| empty slot, or a server without room | a rejected placement: counted in `rejected_placements`, logged, and scheduling stops for this tick, as for a heuristic |
+| outside 0-25 | `ValueError`; nothing changes |
+
+### Simulation progression
+
+One `step` is one decision. Arrivals join the queue at the start of a tick,
+then the agent makes decisions until it chooses no-op, a placement is
+rejected or the window is empty. The tick then finishes as in the
+simulator: metrics are recorded, running jobs advance, finished jobs release
+their resources, and time moves to the next tick. Ticks whose window is empty
+have no decision, so they are simulated without asking the agent.
+`info["ticks_elapsed"]` says how many ticks one step covered:
+
+| Step | `ticks_elapsed` |
+|---|---|
+| placement with a decision left in the same tick | 0 |
+| placement that empties the window, no-op, rejected placement | 1, plus any following ticks with no decision |
+| the step that reports an episode ended in `reset` | 0 |
+
+Steps are therefore not equally spaced in simulated time. A future reward
+must be accumulated over all ticks a step covers, including ticks advanced
+automatically, and discounting should use elapsed ticks (for example
+`gamma ** ticks_elapsed`) rather than one factor per step. Otherwise
+several placements in one tick would be discounted as if time had passed,
+and long automatic advances as if it had not.
+
+### Episode boundaries
+
+An episode stops exactly where `Simulator.run(horizon + drain)` stops:
+`terminated` when every job has completed, `truncated` when tick
+`horizon + drain` is reached with jobs unfinished. `env.metrics` is then the
+same `SimulationMetrics` the runner would produce. An empty workload ends
+during `reset`; the first `step` then reports `terminated` without
+simulating anything. Stepping again after the end raises `RuntimeError`
+until `reset` is called.
+
+`tests/test_gym_env.py` replays every primary heuristic through the
+environment, on every profile and with and without a drain, and checks that
+job outcomes, the per-tick metrics, the event log and the summary table
+match the simulator's own run exactly.
+
+### Observation
+
+A `float32` vector of 47 values, all at least 0. Times are divided by the
+longest possible duration (100 ticks), and demands by one server's capacity.
+
+| Index | Values | Range |
+|---|---|---|
+| 0-19 | per server (4 each): free CPU / capacity, free RAM / capacity, shortest and longest remaining time of its running jobs / 100 (0 if idle) | 0-1 |
+| 20-44 | per window slot (5 each): filled flag, CPU / 100, RAM / 64, duration / 100, wait so far / 100 (all 0 for an empty slot) | 0-1; wait below `(horizon + drain) / 100` |
+| 45 | queue length q as q / (q + 5) | 0-1 |
+| 46 | current tick / (horizon + drain) | 0-1 |
+
+The queue transform is one-to-one, so no information is clipped. Free
+capacity is floored at 0 only to remove the floating-point noise described
+in [MODEL_ASSUMPTIONS.md](MODEL_ASSUMPTIONS.md#modelling-choices-to-review).
+Future arrivals and SLA deadlines are not included.
+
+### Known limitations
+
+- Partial observability: the agent sees only the window, not queued jobs
+  outside it or jobs that do not fit anywhere yet (the same information
+  limit as the primary heuristics). The queue length is a single number, and
+  each server's running jobs are summarised by two remaining times, not by
+  when each job's CPU and RAM will be released. Different states can
+  therefore give the same observation, so the environment is not fully
+  Markov from the agent's point of view.
+- The clock feature (index 46) tells the agent how far the episode has
+  progressed towards the `horizon + drain` limit, and so indirectly when
+  arrivals stop and truncation will happen. The existing heuristics do not
+  explicitly use this information. It is kept for now so that an agent can
+  tell the drain period from the arrival period.
+- One step can cover several ticks (`ticks_elapsed`), and a no-op or rejected
+  action ends the tick. Reward design must account for both (see Simulation
+  progression).
+- Unlike the heuristics, an agent can choose to wait (no-op) while jobs
+  could start, so it does not have to be work-conserving.

@@ -14,11 +14,11 @@ from dataclasses import dataclass
 from statistics import fmean
 
 from env.cluster import Cluster
-from env.server import Server
 from env.validation import is_integer
 from env.simulator import SLA_SLOWDOWN, Scheduler, SimulationMetrics, Simulator
 from env.workload import JobSpec, instantiate_jobs, validate_workload
 from env.workload_generator import (
+    DEFAULT_DRAIN,
     PROFILES,
     REFERENCE_SERVER_COUNT,
     REFERENCE_SERVER_CPU,
@@ -26,6 +26,7 @@ from env.workload_generator import (
     BurstSchedule,
     generate_workload,
     profile_config,
+    reference_servers,
 )
 from schedulers.best_fit import BestFitScheduler
 from schedulers.fcfs import FCFSScheduler, StrictFCFSScheduler
@@ -48,21 +49,12 @@ REFERENCE_POLICIES: dict[str, Callable[[int], Scheduler]] = {
     "fcfs-strict": lambda seed: StrictFCFSScheduler(),
 }
 
-DEFAULT_DRAIN = 500
-
 
 @dataclass
 class RunResult:
     policy: str
     workload_seed: int
     metrics: SimulationMetrics
-
-
-def reference_servers(count: int = REFERENCE_SERVER_COUNT) -> list[Server]:
-    return [
-        Server(id=i, cpu_capacity=REFERENCE_SERVER_CPU, memory_capacity=REFERENCE_SERVER_MEMORY)
-        for i in range(1, count + 1)
-    ]
 
 
 def run_policy(

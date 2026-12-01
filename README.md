@@ -25,16 +25,21 @@ Implemented:
   waiting time, turnaround, unfinished jobs, SLA violations and lateness
   (evaluation-only deadlines of arrival + 3 × duration), queue length and
   utilisation.
+- **Gymnasium environment.** `env/gym_env.py` exposes the simulator as a
+  Gymnasium environment with 26 actions (five window slots × five servers,
+  plus no-op), an action mask and a 47-value observation. The reward is a
+  placeholder (0.0). Replaying each heuristic through it reproduces the
+  simulator's results exactly.
 
-Not yet implemented: the stress workload profile, an energy model (not
-informative with always-on servers; see the protocol), the Gymnasium
-environment, RL agents (Q-learning, DQN, PPO) and autoscaling.
+Not yet implemented: reward design, the stress workload profile, an energy
+model (not informative with always-on servers; see the protocol), RL agents
+(Q-learning, DQN, PPO) and autoscaling.
 
 ## Documentation
 
 | File | Contents |
 |---|---|
-| [docs/DESIGN.md](docs/DESIGN.md) | Simulation loop, scheduler interface, candidate window, policy definitions, workload generator |
+| [docs/DESIGN.md](docs/DESIGN.md) | Simulation loop, scheduler interface, candidate window, policy definitions, workload generator, Gymnasium environment |
 | [docs/MODEL_ASSUMPTIONS.md](docs/MODEL_ASSUMPTIONS.md) | Time model, every parameter labelled SOURCE / DERIVED / ASSUMPTION, expected loads |
 | [docs/EXPERIMENT_PROTOCOL.md](docs/EXPERIMENT_PROTOCOL.md) | How policies are compared, metric definitions, measurement windows, aggregation over seeds |
 | [docs/RESULTS.md](docs/RESULTS.md) | Results obtained so far, with the commands that reproduce them |
@@ -50,6 +55,7 @@ env/
   workload.py            JobSpec, instantiate_jobs, validate_workload, fixed 10-job workload
   workload_generator.py  WorkloadConfig, distributions, burst schedule, profiles, offered load
   simulator.py           Discrete-time loop, Scheduler interface, metrics
+  gym_env.py             Gymnasium environment: actions, action mask, observation
 schedulers/              fcfs.py, sjf.py, best_fit.py, round_robin.py, random_valid.py
 evaluation/runner.py     Runs every policy on identical generated workloads
 tests/                   pytest suite
@@ -125,9 +131,11 @@ python -m pytest
 
 The suite covers jobs, servers, the cluster, the candidate window, every
 scheduling policy, workload generation and validation, the simulator, the
-metrics and the comparison runner. `tests/test_simulator.py` checks the demo
-workload against a hand-worked trace of every job's server, start time and
-completion time.
+metrics, the comparison runner and the Gymnasium environment.
+`tests/test_gym_env.py` also replays every heuristic through the environment
+and checks that the results match a direct simulator run exactly.
+`tests/test_simulator.py` checks the demo workload against a hand-worked
+trace of every job's server, start time and completion time.
 
 ## Limitations
 
