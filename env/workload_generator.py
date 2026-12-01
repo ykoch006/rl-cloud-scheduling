@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from env.server import Server
 from env.validation import is_integer
 from env.workload import JobSpec
 
@@ -32,6 +33,18 @@ REFERENCE_SERVER_MEMORY = 64.0
 
 # Smallest server count in the PID's 5-10 range, used for offered-load estimates.
 REFERENCE_SERVER_COUNT = 5
+
+# Extra ticks after the arrival horizon in which queued jobs may still finish
+# (scope §7.1 provisional value). Used by the runner and the Gymnasium env.
+DEFAULT_DRAIN = 500
+
+
+def reference_servers(count: int = REFERENCE_SERVER_COUNT) -> list[Server]:
+    """Fresh reference servers with ids 1..count."""
+    return [
+        Server(id=i, cpu_capacity=REFERENCE_SERVER_CPU, memory_capacity=REFERENCE_SERVER_MEMORY)
+        for i in range(1, count + 1)
+    ]
 
 # If the bounds would discard more than half of a distribution, the
 # parameters are almost certainly a mistake, so they are rejected.

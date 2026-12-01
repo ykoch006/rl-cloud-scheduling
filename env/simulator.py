@@ -315,19 +315,66 @@ class Simulator:
             raise ValueError(f"max_timesteps must be an integer >= 0, got {max_timesteps!r}")
         while not self.is_finished() and self.current_time < max_timesteps:
             self.step()
+        return self.finalise_metrics()
+
+    def step(self) -> None:
+        """Simulate a single timestep."""
+        self.start_tick()
+        self._apply_schedule()
+        self.finish_tick()
+
+    # The phases of one timestep. step() runs them in order with the scheduler
+    # deciding in between; the Gymnasium environment (env/gym_env.py) calls the
+    # same phases so that an agent's decisions go through identical code.
+
+    def start_tick(self) -> None:
+        """Phase 1: move jobs that have arrived by now into the queue."""
+        self._admit_arrivals()
+
+    def candidate_window(self) -> list[Job]:
+        """The scheduler's current candidate window, built from the live queue."""
+        return select_candidates(
+            self.cluster.queued_jobs,
+            self.cluster.servers,
+            self.candidate_limit,
+            self.scheduler.candidate_rule,
+        )
+
+    def place(self, job: Job, server: Server, candidates: list[Job]) -> bool:
+        """Phase 2: apply one placement chosen from `candidates`.
+
+        Returns False, counting a rejected placement, if the job was not in the
+        window, the server is not in the cluster, or the server cannot fit it.
+        """
+        if self._is_allowed(job, server, candidates) and self.cluster.place(
+            job, server, self.current_time
+        ):
+            self._log(self.current_time, f"Job {job.id} assigned to Server {server.id}")
+            return True
+        self.reject(f"Job {job.id} rejected by Server {server.id}")
+        return False
+
+    def reject(self, message: str) -> None:
+        """Count a placement the simulator refused and log `message`."""
+        self.metrics.rejected_placements += 1
+        self._log(self.current_time, message)
+
+    def finish_tick(self) -> None:
+        """Phases 3 and 4: record metrics, advance running jobs, move to the next tick."""
+        if self.cluster.queued_jobs:
+            waiting = ", ".join(str(job.id) for job in self.cluster.queued_jobs)
+            self._log(self.current_time, f"Waiting in queue: jobs {waiting}")
+        self.metrics.record(self.cluster)
+        self._advance_running_jobs()
+        self.current_time += 1
+
+    def finalise_metrics(self) -> SimulationMetrics:
+        """Record the run length and every unfinished job, and return the metrics."""
         self.metrics.total_duration = self.current_time
         self.metrics.unfinished_jobs = (
             list(self.cluster.queued_jobs) + list(self.cluster.running_jobs) + list(self.pending_jobs)
         )
         return self.metrics
-
-    def step(self) -> None:
-        """Simulate a single timestep."""
-        self._admit_arrivals()
-        self._apply_schedule()
-        self.metrics.record(self.cluster)
-        self._advance_running_jobs()
-        self.current_time += 1
 
     def _log(self, time: int, message: str) -> None:
         self.events.append((time, message))
@@ -345,30 +392,15 @@ class Simulator:
         # placement ends scheduling for this tick, so a faulty scheduler cannot
         # loop forever.
         while True:
-            candidates = select_candidates(
-                self.cluster.queued_jobs,
-                self.cluster.servers,
-                self.candidate_limit,
-                self.scheduler.candidate_rule,
-            )
+            candidates = self.candidate_window()
             if not candidates:
                 break
             decision = self.scheduler.choose(candidates, self.cluster.servers)
             if decision is None:
                 break
             job, server = decision
-            if self._is_allowed(job, server, candidates) and self.cluster.place(
-                job, server, self.current_time
-            ):
-                self._log(self.current_time, f"Job {job.id} assigned to Server {server.id}")
-            else:
-                self.metrics.rejected_placements += 1
-                self._log(self.current_time, f"Job {job.id} rejected by Server {server.id}")
+            if not self.place(job, server, candidates):
                 break
-
-        if self.cluster.queued_jobs:
-            waiting = ", ".join(str(job.id) for job in self.cluster.queued_jobs)
-            self._log(self.current_time, f"Waiting in queue: jobs {waiting}")
 
     def _is_allowed(self, job: Job, server: Server, candidates: list[Job]) -> bool:
         # Identity checks, not ==: the scheduler may only pick a job it was
