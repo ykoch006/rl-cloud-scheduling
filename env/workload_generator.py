@@ -39,12 +39,13 @@ REFERENCE_SERVER_COUNT = 5
 DEFAULT_DRAIN = 500
 
 
-def reference_servers(count: int = REFERENCE_SERVER_COUNT) -> list[Server]:
-    """Fresh reference servers with ids 1..count."""
-    return [
-        Server(id=i, cpu_capacity=REFERENCE_SERVER_CPU, memory_capacity=REFERENCE_SERVER_MEMORY)
-        for i in range(1, count + 1)
-    ]
+def reference_servers(
+    count: int = REFERENCE_SERVER_COUNT,
+    cpu: float = REFERENCE_SERVER_CPU,
+    memory: float = REFERENCE_SERVER_MEMORY,
+) -> list[Server]:
+    """Fresh identical servers with ids 1..count, reference capacities by default."""
+    return [Server(id=i, cpu_capacity=cpu, memory_capacity=memory) for i in range(1, count + 1)]
 
 # If the bounds would discard more than half of a distribution, the
 # parameters are almost certainly a mistake, so they are rejected.
