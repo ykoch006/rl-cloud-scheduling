@@ -133,7 +133,8 @@ Not yet implemented from the scope: the stress profile.
 | Drain period in comparisons | 500 ticks | ASSUMPTION | Scope §7.1 provisional value |
 | Utilisation and queue-length window in comparisons | ticks 0 to T−1 (arrival horizon); drain ticks excluded | DERIVED | Same window for every policy; ticks after an early finish count as idle |
 | Aggregation over seeds | compute each metric per seed, then take the unweighted mean of seeds | ASSUMPTION | p95 is a mean of per-seed percentiles, not a pooled percentile |
-| SLA deadline | arrival + k × duration, k = 3 | ASSUMPTION | Evaluation only; k configurable (2 and 5 planned for sensitivity); not an empirical SLA |
+| SLA deadline | arrival + k × duration, k = 3 | ASSUMPTION | Used by evaluation and the RL reward, never observed by schedulers; k configurable (2 and 5 planned for sensitivity); not an empirical SLA |
+| Reward weights | waiting alpha = 1.0, SLA beta = 1.0, invalid-action penalty 0 | ASSUMPTION | Equal weights are an initial choice for sensitivity and ablation studies (DESIGN.md, Reward) |
 | Energy | not modelled | — | Under always-on fixed servers it would repeat CPU utilisation; see EXPERIMENT_PROTOCOL.md |
 
 ## Modelling choices to review

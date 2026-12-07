@@ -24,8 +24,8 @@ from env.gym_env import (
     encode_action,
 )
 from env.job import JobStatus
-from env.simulator import Simulator
-from env.workload import instantiate_jobs
+from env.simulator import SLA_SLOWDOWN, Simulator, sla_deadline
+from env.workload import JobSpec, instantiate_jobs
 from env.workload_generator import PROFILES, generate_workload, profile_config, reference_servers
 from evaluation.runner import PRIMARY_POLICIES, RunResult, run_policy, summarise
 
@@ -34,8 +34,8 @@ DRAIN = 500
 TOLERANCE = 1e-9
 
 
-def make_env(profile="medium", horizon=HORIZON, drain=DRAIN) -> CloudSchedulingEnv:
-    return CloudSchedulingEnv(profile=profile, horizon=horizon, drain=drain)
+def make_env(profile="medium", horizon=HORIZON, drain=DRAIN, **kwargs) -> CloudSchedulingEnv:
+    return CloudSchedulingEnv(profile=profile, horizon=horizon, drain=drain, **kwargs)
 
 
 def first_feasible(mask: np.ndarray) -> int:
@@ -62,6 +62,49 @@ def advance_until(env, condition, seed=0):
         _, _, terminated, truncated, info = env.step(first_feasible(info["action_mask"]))
         assert not (terminated or truncated), "the episode ended before the condition held"
     return info
+
+
+def make_fixed_env(monkeypatch, jobs, horizon=20, drain=0, **kwargs) -> CloudSchedulingEnv:
+    """An env whose every reset uses `jobs`, given as (arrival, duration, cpu, memory)."""
+    specs = tuple(JobSpec(i, *job) for i, job in enumerate(jobs))
+    monkeypatch.setattr("env.gym_env.generate_workload", lambda config: specs)
+    return CloudSchedulingEnv("medium", horizon, drain, **kwargs)
+
+
+def accrued_costs(metrics, slowdown=SLA_SLOWDOWN) -> tuple[int, float]:
+    """(total waiting, total lateness) accrued by the end of the run, from job records.
+
+    A job not started by the end has waited until the end; a job not completed
+    by the end is late by end - deadline so far.
+    """
+    end = metrics.total_duration
+    waiting = lateness = 0
+    for job in metrics.completed_jobs + metrics.unfinished_jobs:
+        if job.arrival_time >= end:
+            continue
+        waiting += (end if job.start_time is None else job.start_time) - job.arrival_time
+        finish = end if job.completion_time is None else job.completion_time
+        lateness += max(0, finish - sla_deadline(job, slowdown))
+    return waiting, lateness
+
+
+def per_tick_costs(metrics, slowdown=SLA_SLOWDOWN) -> list[tuple[int, float]]:
+    """(queued jobs, overdue job-ticks) of every tick of the run, from job records."""
+    end = metrics.total_duration
+    jobs = metrics.completed_jobs + metrics.unfinished_jobs
+    costs = []
+    for t in range(end):
+        queued = sum(
+            job.arrival_time <= t < (end if job.start_time is None else job.start_time)
+            for job in jobs
+        )
+        overdue = sum(
+            min(1, max(0, t + 1 - sla_deadline(job, slowdown)))
+            for job in jobs
+            if job.arrival_time <= t < (end if job.completion_time is None else job.completion_time)
+        )
+        costs.append((queued, overdue))
+    return costs
 
 
 def job_outcomes(metrics) -> dict[int, tuple]:
@@ -96,14 +139,267 @@ def test_rejects_invalid_configuration(kwargs):
         CloudSchedulingEnv(**kwargs)
 
 
-def test_reward_is_a_constant_placeholder():
-    env = make_env("light", horizon=30)
+def test_reward_is_a_float_made_of_the_reported_components():
+    env = make_env("heavy")
     _, info = env.reset(seed=0)
+    penalised = False
     while True:
         _, reward, terminated, truncated, info = env.step(first_feasible(info["action_mask"]))
-        assert reward == 0.0
+        assert isinstance(reward, float)
+        assert reward == sum(info["tick_rewards"]) == -(
+            info["waiting_penalty"] + info["sla_penalty"] + info["invalid_action_penalty"])
+        penalised |= reward < 0
         if terminated or truncated:
             break
+    assert penalised
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"waiting_weight": -1}, {"waiting_weight": float("nan")}, {"waiting_weight": True},
+    {"sla_weight": -0.5}, {"sla_weight": float("inf")}, {"sla_weight": "1"},
+    {"invalid_action_penalty": -1}, {"invalid_action_penalty": None},
+    {"sla_slowdown": 0.5}, {"sla_slowdown": float("nan")}, {"sla_slowdown": True},
+])
+def test_rejects_invalid_reward_configuration(kwargs):
+    with pytest.raises(ValueError):
+        CloudSchedulingEnv(**kwargs)
+
+
+def test_reward_defaults_and_zero_weights_are_accepted():
+    env = CloudSchedulingEnv()
+    assert (env.waiting_weight, env.sla_weight, env.invalid_action_penalty) == (1.0, 1.0, 0.0)
+    assert env.sla_slowdown == SLA_SLOWDOWN == 3
+    env = CloudSchedulingEnv(waiting_weight=0, sla_weight=0, invalid_action_penalty=0)
+    assert (env.waiting_weight, env.sla_weight) == (0, 0)
+
+
+# --- Reward: hand-calculated traces -----------------------------------------
+
+BIG = (100.0, 1.0)    # fills a server's CPU
+SMALL = (10.0, 1.0)
+
+# Five jobs fill the cluster for ticks 0-3; jobs 5 and 6 then cannot start
+# until tick 4, so ticks 1-3 have no decision and are skipped automatically.
+BLOCKED_JOBS = [(0, 4, *BIG)] * 5 + [(1, 2, *BIG), (2, 1, *BIG)]
+# The actions taken, and the queue length Q(t) of ticks 0-5 worked out by hand:
+# job 5 waits in ticks 1-3, job 6 in ticks 2-3.
+BLOCKED_ACTIONS = [encode_action(0, s) for s in range(5)] + [encode_action(0, 0),
+                                                             encode_action(0, 1)]
+BLOCKED_QUEUE = [0, 1, 2, 2, 0, 0]
+# Ticks covered by each of the seven steps: four zero-tick placements, the
+# fifth placement covers ticks 0-3, job 5's placement none, job 6's ticks 4-5.
+BLOCKED_STEP_TICKS = [[], [], [], [], [0, 1, 2, 3], [], [4, 5]]
+
+
+@pytest.mark.parametrize("weights", [(1.0, 1.0), (2.0, 0.5), (1.0, 0.0), (0.0, 1.0), (0.0, 0.0)],
+                         ids=["default", "weighted", "waiting-only", "sla-only", "zero"])
+def test_hand_traced_episode_with_skipped_ticks_and_overdue_jobs(monkeypatch, weights):
+    # k = 1, so deadlines are arrival + duration: jobs 0-4 at 4, job 5 at 3,
+    # job 6 at 3. O(t), worked out by hand: jobs 5 and 6 are overdue while
+    # queued in tick 3 and while running in tick 4; job 5 also in tick 5.
+    # Jobs 0-4 complete at 4, exactly on their deadline, so are never overdue.
+    overdue = [0, 0, 0, 2, 2, 1]
+    alpha, beta = weights
+    env = make_fixed_env(monkeypatch, BLOCKED_JOBS, sla_slowdown=1,
+                         waiting_weight=alpha, sla_weight=beta)
+    _, info = env.reset(seed=0)
+    assert info["tick_rewards"] == () and info["time"] == 0
+
+    for action, ticks in zip(BLOCKED_ACTIONS, BLOCKED_STEP_TICKS):
+        _, reward, terminated, truncated, info = env.step(action)
+        assert info["outcome"] == "placed" and info["ticks_elapsed"] == len(ticks)
+        assert info["tick_rewards"] == tuple(
+            -(alpha * BLOCKED_QUEUE[t] + beta * overdue[t]) for t in ticks)
+        assert info["waiting_penalty"] == alpha * sum(BLOCKED_QUEUE[t] for t in ticks)
+        assert info["sla_penalty"] == beta * sum(overdue[t] for t in ticks)
+        assert reward == -(info["waiting_penalty"] + info["sla_penalty"])
+        if not ticks:
+            # Zero-tick placement: no time passes, so no cost, even with job 6
+            # queued and overdue when job 5 is placed in tick 4.
+            assert reward == 0.0
+    assert terminated and not truncated and info["time"] == 6
+    # The step covering ticks 0-3 ends with 2 jobs queued; charging that
+    # final queue for every tick (8) would differ from the true 0+1+2+2.
+    assert env.metrics.queue_length == BLOCKED_QUEUE
+
+    # Independently: job 5 waited 4 - 1 = 3 and job 6 waited 4 - 2 = 2; job 5
+    # completed at 6 against deadline 3, job 6 at 5 against deadline 3.
+    jobs = {job.id: job for job in env.metrics.completed_jobs}
+    assert [jobs[i].waiting_time for i in (5, 6)] == [3, 2]
+    assert [jobs[i].completion_time for i in (5, 6)] == [6, 5]
+    assert sum(job.waiting_time for job in jobs.values()) == sum(BLOCKED_QUEUE) == 5
+    assert env.metrics.sla(1).total_lateness == sum(overdue) == 3 + 2
+
+
+def test_hand_traced_episode_with_the_default_deadlines(monkeypatch):
+    # k = 3: job 5's deadline is 1 + 3 x 2 = 7 and job 6's is 2 + 3 x 1 = 5.
+    # Job 6 completes at 5, exactly on its deadline, so nothing is ever overdue.
+    env = make_fixed_env(monkeypatch, BLOCKED_JOBS)
+    env.reset(seed=0)
+    rewards = [env.step(action)[1] for action in BLOCKED_ACTIONS]
+    assert rewards == [0, 0, 0, 0, -(0 + 1 + 2 + 2), 0, 0]
+    assert env.metrics.sla().total_lateness == env.metrics.sla().violations == 0
+
+
+@pytest.mark.parametrize("slowdown, noops, expected", [
+    # One job, arrival 0, duration 1, placed after `noops` no-ops (one per
+    # tick), so it starts at `noops` and completes at noops + 1.
+    # k = 3: deadline 3. Placed at 2: completes at 3, exactly on time.
+    (3, 2, [-1, -1, 0]),
+    # Placed at 3: queued but not overdue in tick 2 (it could still complete
+    # at 3), then overdue while running in tick 3; completes at 4, 1 late.
+    (3, 3, [-1, -1, -1, -1]),
+    # Placed at 5: overdue while queued in ticks 3-4 and while running in
+    # tick 5; completes at 6, 3 late.
+    (3, 5, [-1, -1, -1, -2, -2, -1]),
+    # k = 1.5: deadline 1.5, inside tick 1, so tick 1 is half overdue;
+    # completes at 3, 1.5 late.
+    (1.5, 2, [-1, -1.5, -1]),
+])
+def test_waiting_and_lateness_around_the_deadline(monkeypatch, slowdown, noops, expected):
+    env = make_fixed_env(monkeypatch, [(0, 1, *SMALL)], sla_slowdown=slowdown)
+    env.reset(seed=0)
+    rewards = []
+    for action in [NOOP_ACTION] * noops + [encode_action(0, 0)]:
+        _, reward, terminated, _, info = env.step(action)
+        assert info["ticks_elapsed"] == 1
+        rewards.append(reward)
+    assert terminated and rewards == expected
+    (job,) = env.metrics.completed_jobs
+    lateness = max(0, job.completion_time - sla_deadline(job, slowdown))
+    assert job.waiting_time == noops
+    assert sum(rewards) == -(noops + lateness) == -(noops + env.metrics.sla(slowdown).total_lateness)
+
+
+@pytest.mark.parametrize("penalty", [0.0, 0.5])
+def test_invalid_actions_and_noops(monkeypatch, penalty):
+    # Two jobs queued at tick 0 with deadlines far away: ending tick 0 costs 2
+    # for waiting, whichever way it ends.
+    jobs = [(0, 2, *SMALL), (0, 2, *SMALL)]
+    results = {}
+    for name, action in [("no-op", NOOP_ACTION), ("empty slot", encode_action(4, 0))]:
+        env = make_fixed_env(monkeypatch, jobs, invalid_action_penalty=penalty)
+        env.reset(seed=0)
+        obs, reward, _, _, info = env.step(action)
+        results[name] = (obs, reward, info, env.metrics.queue_length)
+    noop, rejected = results["no-op"], results["empty slot"]
+    assert noop[2]["outcome"] == "no-op" and rejected[2]["outcome"] == "rejected"
+    # A valid no-op is never penalised directly; only its tick is charged.
+    assert noop[1] == -2.0 and noop[2]["invalid_action_penalty"] == 0.0
+    assert rejected[2]["invalid_action_penalty"] == penalty
+    assert rejected[1] == -2.0 - penalty
+    assert rejected[2]["tick_rewards"] == noop[2]["tick_rewards"] == (-2.0,)
+    # Apart from the reward, the rejection ends the tick exactly like a no-op.
+    np.testing.assert_array_equal(noop[0], rejected[0])
+    assert noop[3] == rejected[3] == [2]
+
+    env = make_fixed_env(monkeypatch, jobs, invalid_action_penalty=penalty)
+    env.reset(seed=0)
+    _, reward, _, _, info = env.step(encode_action(0, 0))  # valid, zero-tick placement
+    assert (reward, info["invalid_action_penalty"], info["tick_rewards"]) == (0.0, 0.0, ())
+
+
+def test_empty_workload_has_no_reward(monkeypatch):
+    env = make_fixed_env(monkeypatch, [])
+    _, info = env.reset(seed=0)
+    assert info["tick_rewards"] == () and info["waiting_penalty"] == info["sla_penalty"] == 0
+    _, reward, terminated, _, info = env.step(NOOP_ACTION)
+    assert terminated and reward == 0.0 and info["tick_rewards"] == ()
+    assert info["waiting_penalty"] == info["sla_penalty"] == info["invalid_action_penalty"] == 0
+
+
+def test_truncation_charges_accrued_costs_only(monkeypatch):
+    # One job (arrival 0, duration 1, k = 1: deadline 1) is never placed and the
+    # run is cut off at tick 3. It waits in ticks 0-2 and is overdue in ticks 1-2.
+    env = make_fixed_env(monkeypatch, [(0, 1, *SMALL)], horizon=3, drain=0, sla_slowdown=1)
+    env.reset(seed=0)
+    rewards = []
+    while True:
+        _, reward, terminated, truncated, info = env.step(NOOP_ACTION)
+        rewards.append(reward)
+        if terminated or truncated:
+            break
+    assert truncated and not terminated and info["time"] == 3
+    assert rewards == [-1, -2, -2]
+    assert accrued_costs(env.metrics, 1) == (3, 2)
+    # Eventual costs are larger: the job cannot complete before 3 + 1 = 4, so
+    # it will be at least 3 late. The SLA metric reports that lower bound.
+    assert env.metrics.sla(1).total_lateness == 3 > 2
+    assert env.metrics.censored_average_waiting_time == 3
+
+
+# --- Reward: agreement with independent totals ------------------------------
+
+
+@pytest.mark.parametrize("drain", [DRAIN, 0], ids=["drain-500", "drain-0"])
+@pytest.mark.parametrize("profile", PROFILES)
+def test_tick_rewards_match_independently_computed_costs(profile, drain):
+    # Mix placements, no-ops and invalid actions; collect every tick's reward,
+    # including ticks finished during reset and ticks skipped automatically.
+    env = make_env(profile, drain=drain)
+    rng = np.random.default_rng(0)
+    _, info = env.reset(seed=0)
+    ticks = list(info["tick_rewards"])
+    assert len(ticks) == info["ticks_elapsed"] and all(r == 0 for r in ticks)
+    waiting = lateness = 0.0
+    while True:
+        roll = rng.random()
+        if roll < 0.1:
+            action = NOOP_ACTION
+        elif roll < 0.15:
+            action = int(rng.integers(NOOP_ACTION))
+        else:
+            action = first_feasible(info["action_mask"])
+        _, reward, terminated, truncated, info = env.step(action)
+        assert len(info["tick_rewards"]) == info["ticks_elapsed"]
+        assert reward == sum(info["tick_rewards"]) == -(info["waiting_penalty"]
+                                                         + info["sla_penalty"])
+        if info["ticks_elapsed"] == 0:
+            assert reward == 0.0
+        ticks += info["tick_rewards"]
+        waiting += info["waiting_penalty"]
+        lateness += info["sla_penalty"]
+        if terminated or truncated:
+            break
+
+    expected = per_tick_costs(env.metrics)
+    assert [q for q, _ in expected] == env.metrics.queue_length
+    assert ticks == [-(q + o) for q, o in expected]
+    assert (waiting, lateness) == accrued_costs(env.metrics)
+    sla = env.metrics.sla()
+    if terminated:
+        assert waiting == sum(job.waiting_time for job in env.metrics.completed_jobs)
+        assert lateness == sla.total_lateness
+    else:
+        # Accrued costs are lower bounds on the eventual ones.
+        assert env.metrics.unfinished_count > 0
+        assert waiting == pytest.approx(
+            env.metrics.censored_average_waiting_time * len(env.metrics._censored_waits()))
+        assert lateness <= sla.total_lateness
+    assert waiting > 0 or profile == "light"
+
+
+def test_reward_weights_do_not_change_the_simulation():
+    actions_seen, runs = None, []
+    for kwargs in [{}, {"waiting_weight": 0, "sla_weight": 2.5, "invalid_action_penalty": 3,
+                        "sla_slowdown": 1.5}]:
+        env = make_env("heavy", drain=0, **kwargs)
+        rng = np.random.default_rng(0)
+        obs, info = env.reset(seed=0)
+        observations, actions = [obs], []
+        while True:
+            action = (int(rng.integers(NOOP_ACTION + 1)) if rng.random() < 0.2
+                      else first_feasible(info["action_mask"]))
+            obs, _, terminated, truncated, info = env.step(action)
+            observations.append(obs)
+            actions.append((action, info["outcome"], info["ticks_elapsed"]))
+            if terminated or truncated:
+                break
+        runs.append((np.array(observations), env.metrics, env.simulator.events))
+        assert actions_seen is None or actions == actions_seen
+        actions_seen = actions
+    np.testing.assert_array_equal(runs[0][0], runs[1][0])
+    assert runs[0][1] == runs[1][1] and runs[0][2] == runs[1][2]
 
 
 # --- Seeded reset ------------------------------------------------------------
@@ -577,8 +873,9 @@ def test_step_before_reset_raises():
 
 
 def replay(env, scheduler, seed):
-    """Feed a heuristic's choices through the environment as actions."""
+    """Feed a heuristic's choices through the environment as actions; sum the rewards."""
     _, info = env.reset(seed=seed)
+    total = 0.0
     while True:
         decision = scheduler.choose(env.candidates, env.servers)
         if decision is None:
@@ -589,9 +886,10 @@ def replay(env, scheduler, seed):
             action = encode_action(candidate, next(
                 j for j, s in enumerate(env.servers) if s is server))
             assert info["action_mask"][action]
-        _, _, terminated, truncated, info = env.step(action)
+        _, reward, terminated, truncated, info = env.step(action)
+        total += reward
         if terminated or truncated:
-            return terminated, truncated
+            return terminated, truncated, total
 
 
 @pytest.mark.parametrize("drain", [DRAIN, 0], ids=["drain-500", "drain-0"])
@@ -608,7 +906,7 @@ def test_heuristic_replay_matches_the_simulator(policy, profile, seed, drain):
     runner_metrics = run_policy(specs, make_scheduler(seed), HORIZON, drain)
 
     env = make_env(profile, HORIZON, drain)
-    terminated, truncated = replay(env, make_scheduler(seed), seed)
+    terminated, truncated, total_reward = replay(env, make_scheduler(seed), seed)
 
     assert env.workload == specs
     assert terminated == direct.is_finished() and truncated == (not direct.is_finished())
@@ -624,3 +922,5 @@ def test_heuristic_replay_matches_the_simulator(policy, profile, seed, drain):
     rows = summarise([RunResult(policy, seed, env.metrics)], HORIZON)
     expected = summarise([RunResult(policy, seed, runner_metrics)], HORIZON)
     assert repr(rows) == repr(expected)  # repr so that NaN columns compare equal
+    # The return is minus the waiting and lateness accrued in the direct run.
+    assert total_reward == -sum(accrued_costs(direct_metrics))

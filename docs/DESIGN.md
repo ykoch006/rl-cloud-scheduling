@@ -203,8 +203,7 @@ from the same code as the heuristics'. It always uses the five reference
 servers (`reference_servers` in `env/workload_generator.py`, shared with the
 runner) and the shared `FEASIBLE` window. Strict FCFS needs the
 head-of-queue window, so it stays a separate reference policy run only by
-the comparison runner. The reward is a constant 0.0 until reward design is
-done.
+the comparison runner. The reward is described under Reward below.
 
 ### Reset
 
@@ -246,12 +245,92 @@ have no decision, so they are simulated without asking the agent.
 | placement that empties the window, no-op, rejected placement | 1, plus any following ticks with no decision |
 | the step that reports an episode ended in `reset` | 0 |
 
-Steps are therefore not equally spaced in simulated time. A future reward
-must be accumulated over all ticks a step covers, including ticks advanced
+Steps are therefore not equally spaced in simulated time. The reward is
+accumulated over every tick a step covers, including ticks advanced
 automatically, and discounting should use elapsed ticks (for example
 `gamma ** ticks_elapsed`) rather than one factor per step. Otherwise
 several placements in one tick would be discounted as if time had passed,
 and long automatic advances as if it had not.
+
+### Reward
+
+Every tick t that the simulation finishes has a cost
+
+    c(t) = alpha * Q(t) + beta * O(t)
+
+- Q(t) is the number of jobs in the queue (arrived, not started) once
+  scheduling for tick t is over. It is the value `metrics.queue_length`
+  records for that tick.
+- O(t) is the SLA lateness accrued during the tick [t, t + 1) by arrived,
+  unfinished jobs, queued or running. Each such job adds
+  `min(1, max(0, t + 1 - deadline))`, with `deadline = arrival + k × duration`
+  as in [EXPERIMENT_PROTOCOL.md](EXPERIMENT_PROTOCOL.md#sla-deadlines). For
+  an integer deadline this is a count: the jobs whose deadline is at or
+  before t. A job that can still complete at t + 1 = deadline is on time
+  and is not counted. A non-integer k can put a deadline inside a tick; only
+  the part of the tick after the deadline counts.
+
+A step's reward is minus the cost of the ticks it finishes, minus
+`invalid_action_penalty` if the step was a rejected placement. Constructor
+keyword arguments set `waiting_weight` (alpha, default 1.0), `sla_weight`
+(beta, default 1.0), `invalid_action_penalty` (default 0.0) and
+`sla_slowdown` (k, default 3). The weights and the penalty must be finite
+and at least 0, so any term can be switched off; k must be finite and at
+least 1.
+
+Measurement boundaries. A job that arrives at a and starts at s is in the
+queue at the end of ticks a to s − 1, so it adds exactly s − a, its waiting
+time, to the sum of Q(t). A job that completes at c is unfinished in ticks
+a to c − 1, so it adds exactly max(0, c − deadline), its lateness, to the
+sum of O(t). Completing exactly at the deadline costs nothing. With alpha =
+beta = 1, the undiscounted return of a terminated episode is therefore
+−(total waiting time + `metrics.sla(k).total_lateness`). The tests check this
+for hand-worked traces, for random actions on every profile, and for every
+heuristic replay.
+
+- A placement that leaves a decision in the same tick finishes no tick and
+  gets reward 0. Time has not moved, so nothing has accrued yet. DeepRM
+  likewise gives no reward for intermediate decisions within a timestep.
+- No-op is not penalised directly. Like any action that ends the tick, it
+  is charged only for the ticks it finishes, so deliberately holding
+  capacity back remains a valid strategy.
+- A rejected placement also ends the tick, so without a penalty it costs
+  exactly the same as a no-op. `invalid_action_penalty` lets an agent trained
+  without the action mask tell the two apart. It defaults to 0 because it is
+  not part of the waiting or lateness objective, and a masked agent never
+  triggers it.
+- Ticks finished during `reset` cost nothing: the cluster starts empty and
+  every job fits on an empty server, so the first arrival always gives a
+  decision.
+
+| `info` key | Meaning |
+|---|---|
+| `tick_rewards` | tuple of −c(t), one per tick finished, oldest first; its length is `ticks_elapsed` |
+| `waiting_penalty` | alpha × the sum of Q(t) over those ticks |
+| `sla_penalty` | beta × the sum of O(t) over those ticks |
+| `invalid_action_penalty` | the penalty charged in this step (0 unless the placement was rejected) |
+
+`reward == sum(tick_rewards) - invalid_action_penalty == -(waiting_penalty +
+sla_penalty + invalid_action_penalty)`, up to floating-point rounding for
+non-integer weights.
+
+Variable-duration transitions. The environment returns only the
+undiscounted sum and leaves discounting to the learner. A learner that
+discounts per tick can compute a step's reward as
+`-invalid_action_penalty + sum(gamma ** i * r for i, r in enumerate(tick_rewards))`
+and bootstrap with `gamma ** ticks_elapsed`. A zero-tick placement then
+bootstraps with factor 1.
+
+Motivation. Total waiting time and total tardiness, the sum of
+max(0, completion − deadline), are standard scheduling objectives.
+Charging every job in the system at every timestep, so that the
+undiscounted return equals a job-level objective, follows DeepRM (Mao,
+Alizadeh, Menache and Kandula, "Resource Management with Deep Reinforcement
+Learning", HotNets 2016). DeepRM uses −Σ 1/T_j over the jobs in the system
+to target average slowdown, and suggests −|J| for average completion time.
+The two-term form and alpha = beta = 1 are project choices, not established
+optimal values. Equal weights are an initial experimental assumption, to be
+examined with sensitivity analysis and ablations (alpha = 0 or beta = 0).
 
 ### Episode boundaries
 
@@ -300,7 +379,26 @@ Future arrivals and SLA deadlines are not included.
   explicitly use this information. It is kept for now so that an agent can
   tell the drain period from the arrival period.
 - One step can cover several ticks (`ticks_elapsed`), and a no-op or rejected
-  action ends the tick. Reward design must account for both (see Simulation
-  progression).
+  action ends the tick. The reward accounts for both (see Reward).
+- Truncation. Costs are charged as they accrue, so a truncated episode's
+  return covers only ticks before `horizon + drain`. Jobs still unfinished
+  will add more waiting and lateness: the eventual cost is at least the
+  accrued cost. `metrics.sla().total_lateness` (from each job's earliest
+  possible completion) is a lower bound on the eventual lateness. Leaving
+  a job queued never reduces cost already accrued, but cost after the
+  limit is invisible. Near the limit, a policy is therefore not charged
+  for delays whose cost falls after it, and the clock feature tells it
+  when the limit is near. Minimal mitigation, without a terminal penalty:
+  the learner treats `truncated` as non-terminal and bootstraps from its
+  value estimate, as the terminated/truncated split intends. The drain
+  stays long (500 ticks), and returns are always reported alongside the
+  unfinished jobs and SLA lower bounds. A terminal charge equal to the
+  lower bound on the remaining cost could be justified later, but is not
+  implemented.
+- The reward depends on SLA deadlines and on queued jobs outside the
+  window, which the agent does not observe. DeepRM notes the same partial
+  observability for its reward.
+- Q(t) and O(t) grow with load, so reward magnitudes differ between
+  profiles. No normalisation is applied.
 - Unlike the heuristics, an agent can choose to wait (no-op) while jobs
   could start, so it does not have to be work-conserving.

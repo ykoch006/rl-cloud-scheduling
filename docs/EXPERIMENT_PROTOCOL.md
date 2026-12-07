@@ -88,9 +88,10 @@ of rejected placements.
 Each job's deadline is `arrival + k × duration`, with slowdown factor k = 3 by
 default (`--sla-slowdown`; k must be finite and ≥ 1, where k = 1 allows no
 waiting). k = 3 is a modelling assumption, not an established SLA threshold;
-k = 2 and k = 5 are planned for sensitivity analysis. Deadlines are
-evaluation-only: schedulers do not see them, and generated workloads are
-unchanged.
+k = 2 and k = 5 are planned for sensitivity analysis. Schedulers do not
+see deadlines, and generated workloads are unchanged. Besides evaluation,
+the Gymnasium environment's reward uses the same deadlines
+([DESIGN.md](DESIGN.md#reward)).
 
 - A job is on time if it completes at or before its deadline; completing
   exactly at the deadline is on time.
