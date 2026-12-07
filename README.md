@@ -33,6 +33,9 @@ Implemented:
   therefore returns minus (total waiting time + total SLA lateness). See
   [docs/DESIGN.md](docs/DESIGN.md#reward). Replaying each heuristic through
   it reproduces the simulator's results exactly.
+- **Dashboard.** `dashboard.py` is a single-page Streamlit interface that
+  runs one heuristic on one generated workload and shows its outcome,
+  per-server allocation and job placements.
 
 Not yet implemented: the stress workload profile, an energy
 model (not informative with always-on servers; see the protocol), RL agents
@@ -61,6 +64,8 @@ env/
   gym_env.py             Gymnasium environment: actions, action mask, observation, reward
 schedulers/              fcfs.py, sjf.py, best_fit.py, round_robin.py, random_valid.py
 evaluation/runner.py     Runs every policy on identical generated workloads
+evaluation/run_details.py  Per-job and per-server tables of one run, for the dashboard
+dashboard.py             Streamlit dashboard
 tests/                   pytest suite
 docs/                    Design, assumptions, protocol and results
 main.py                  Deterministic demo, or a stochastic workload summary
@@ -126,6 +131,28 @@ deadline factor (default 3). For bursty workloads the runner also
 prints the mean queue length across the burst cycle. Column definitions are
 in [docs/EXPERIMENT_PROTOCOL.md](docs/EXPERIMENT_PROTOCOL.md).
 
+**Dashboard.** Install the extra dependency once, then launch it from the
+repository root:
+
+```bash
+pip install -r requirements-dashboard.txt
+streamlit run dashboard.py
+```
+
+In the sidebar, set the server count and per-server CPU and RAM capacity
+(default: 5 servers of 100 CPU / 64 GB), the workload profile, seed,
+arrival horizon and drain period, and the policy, then press Run. Reset
+clears the results. The page shows the runner's summary row (waiting time,
+turnaround, SLA violations, lateness, unfinished jobs, queue length and
+utilisation), queue length and cluster utilisation over time, each server's
+allocation at a chosen tick, and every job's server, start and completion
+time. The results come from `evaluation.runner.run_policy` and `summarise`,
+so the default configuration matches `python -m evaluation.runner` for the
+same seed. Workload profiles are calibrated for the reference cluster;
+other capacities or server counts keep the same jobs, so the effective
+load changes. A capacity too small for some generated job is reported as
+an error rather than changing the workload.
+
 ## Tests
 
 ```bash
@@ -137,7 +164,9 @@ scheduling policy, workload generation and validation, the simulator, the
 metrics, the comparison runner and the Gymnasium environment.
 `tests/test_gym_env.py` also replays every heuristic through the environment
 and checks that the results match a direct simulator run exactly.
-`tests/test_simulator.py` checks the demo workload against a hand-worked
+`tests/test_dashboard.py` checks that the dashboard's summary matches the
+runner for every policy; its dashboard tests are skipped if Streamlit is not
+installed. `tests/test_simulator.py` checks the demo workload against a hand-worked
 trace of every job's server, start time and completion time.
 
 ## Limitations
