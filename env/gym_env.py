@@ -4,9 +4,8 @@ One `step` is one scheduling decision, exactly as a heuristic's `choose` call
 is one decision inside `Simulator._apply_schedule`. The environment drives the
 simulator through the same phases (`start_tick`, `candidate_window`, `place`,
 `finish_tick`), so placements, metrics and event logs are produced by the
-same code that runs the heuristics. See docs/DESIGN.md for the timing rules.
-
-Reward is a constant 0.0 for now; reward design is a separate milestone.
+same code that runs the heuristics. See docs/DESIGN.md for the timing rules
+and the reward definition.
 """
 
 import gymnasium as gym
@@ -16,8 +15,8 @@ from env.candidates import CANDIDATE_LIMIT, CandidateRule
 from env.cluster import Cluster
 from env.job import Job
 from env.server import Server
-from env.simulator import SimulationMetrics, Simulator
-from env.validation import is_integer
+from env.simulator import SLA_SLOWDOWN, SimulationMetrics, Simulator, sla_deadline
+from env.validation import is_finite_number, is_integer
 from env.workload import instantiate_jobs, validate_workload
 from env.workload_generator import (
     DEFAULT_DRAIN,
@@ -75,19 +74,45 @@ class CloudSchedulingEnv(gym.Env):
     Each episode generates a fresh workload with `profile_config(profile,
     seed, horizon)` and runs for at most `horizon + drain` ticks, the same
     limit the comparison runner gives every heuristic.
+
+    Every simulated tick t costs waiting_weight x Q(t) + sla_weight x O(t),
+    where Q(t) is the number of queued jobs and O(t) the SLA lateness that
+    unfinished jobs accrue during the tick. A step's reward is minus the cost
+    of the ticks it covers, minus invalid_action_penalty if the placement was
+    rejected (docs/DESIGN.md, Reward).
     """
 
     metadata = {"render_modes": []}
 
-    def __init__(self, profile: str = "medium", horizon: int = 500, drain: int = DEFAULT_DRAIN):
+    def __init__(
+        self,
+        profile: str = "medium",
+        horizon: int = 500,
+        drain: int = DEFAULT_DRAIN,
+        *,
+        waiting_weight: float = 1.0,
+        sla_weight: float = 1.0,
+        invalid_action_penalty: float = 0.0,
+        sla_slowdown: float = SLA_SLOWDOWN,
+    ):
         if profile not in PROFILES:
             raise ValueError(f"Unknown workload profile {profile!r}; choose from {list(PROFILES)}")
         for name, value in (("horizon", horizon), ("drain", drain)):
             if not is_integer(value) or value < 0:
                 raise ValueError(f"{name} must be an integer >= 0, got {value!r}")
+        for name, value in (("waiting_weight", waiting_weight), ("sla_weight", sla_weight),
+                            ("invalid_action_penalty", invalid_action_penalty)):
+            if not is_finite_number(value) or value < 0:
+                raise ValueError(f"{name} must be a finite number >= 0, got {value!r}")
+        if not is_finite_number(sla_slowdown) or sla_slowdown < 1:
+            raise ValueError(f"sla_slowdown must be a finite number >= 1, got {sla_slowdown!r}")
         self.profile = profile
         self.horizon = horizon
         self.drain = drain
+        self.waiting_weight = waiting_weight
+        self.sla_weight = sla_weight
+        self.invalid_action_penalty = invalid_action_penalty
+        self.sla_slowdown = sla_slowdown
         self.max_timesteps = horizon + drain
         # Durations and waits are measured in units of the longest possible job.
         self._time_scale = float(profile_config(profile, 0, horizon).duration.maximum)
@@ -105,6 +130,8 @@ class CloudSchedulingEnv(gym.Env):
         self.workload = ()
         self.workload_seed: int | None = None
         self._candidates: list[Job] = []
+        # (queued jobs, overdue job-ticks) of each tick finished in the current step.
+        self._tick_costs: list[tuple[int, float]] = []
         self._terminated = False
         self._truncated = False
         self._end_reported = False
@@ -129,6 +156,7 @@ class CloudSchedulingEnv(gym.Env):
         self.simulator = Simulator(Cluster(servers=servers), _AgentScheduler(),
                                    instantiate_jobs(self.workload))
         self._candidates = []
+        self._tick_costs = []
         self._terminated = self._truncated = self._end_reported = False
 
         start = self.simulator.current_time
@@ -143,6 +171,7 @@ class CloudSchedulingEnv(gym.Env):
             raise RuntimeError("the episode has ended; call reset() to start a new one")
         decision = decode_action(action)
         start = self.simulator.current_time
+        self._tick_costs = []
 
         if self._terminated or self._truncated:
             # The episode ended inside reset() (for example an empty workload)
@@ -161,7 +190,10 @@ class CloudSchedulingEnv(gym.Env):
         self._end_reported = self._terminated or self._truncated
         info = self._info(start)
         info["outcome"] = outcome
-        return self._observation(), 0.0, self._terminated, self._truncated, info
+        if outcome == "rejected":
+            info["invalid_action_penalty"] = float(self.invalid_action_penalty)
+        reward = sum(info["tick_rewards"]) - info["invalid_action_penalty"]
+        return self._observation(), reward, self._terminated, self._truncated, info
 
     def action_masks(self) -> np.ndarray:
         """Boolean mask of the actions that are feasible right now (no-op is always True)."""
@@ -212,15 +244,29 @@ class CloudSchedulingEnv(gym.Env):
             self._candidates = self.simulator.candidate_window()
             if self._candidates:
                 return
-            self.simulator.finish_tick()
+            self._finish_tick()
             if not self._start_tick_or_end():
                 return
 
     def _end_scheduling_for_tick(self) -> None:
         """No-op or refused placement: like a heuristic's None, scheduling stops for this tick."""
-        self.simulator.finish_tick()
+        self._finish_tick()
         if self._start_tick_or_end():
             self._advance_to_decision()
+
+    def _finish_tick(self) -> None:
+        """Record the cost of the tick that is ending, then let the simulator finish it."""
+        sim = self.simulator
+        tick_end = sim.current_time + 1
+        # Each unfinished job accrues the part of [t, t + 1) after its deadline:
+        # 1 once the deadline has passed, and only a fraction if the deadline
+        # falls inside the tick (possible for a non-integer sla_slowdown).
+        overdue = sum(
+            min(1.0, max(0.0, tick_end - sla_deadline(job, self.sla_slowdown)))
+            for job in sim.cluster.queued_jobs + sim.cluster.running_jobs
+        )
+        self._tick_costs.append((len(sim.cluster.queued_jobs), overdue))
+        sim.finish_tick()
 
     def _try_place(self, candidate_index: int, server_index: int) -> bool:
         if candidate_index >= len(self._candidates):
@@ -268,10 +314,19 @@ class CloudSchedulingEnv(gym.Env):
 
     def _info(self, start_time: int) -> dict:
         sim = self.simulator
+        queued = sum(q for q, _ in self._tick_costs)
+        overdue = sum(o for _, o in self._tick_costs)
         return {
             "time": sim.current_time,
             "ticks_elapsed": sim.current_time - start_time,
             "queue_length": len(sim.cluster.queued_jobs),
             "workload_seed": self.workload_seed,
             "action_mask": self.action_masks(),
+            # Undiscounted reward of each tick covered, oldest first (one per elapsed tick).
+            "tick_rewards": tuple(
+                -(self.waiting_weight * q + self.sla_weight * o) for q, o in self._tick_costs
+            ),
+            "waiting_penalty": self.waiting_weight * queued,
+            "sla_penalty": self.sla_weight * overdue,
+            "invalid_action_penalty": 0.0,
         }

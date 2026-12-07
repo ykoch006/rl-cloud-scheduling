@@ -23,15 +23,18 @@ Implemented:
   strict FCFS as a reference policy.
 - **Comparison runner.** Runs every policy on identical workloads and reports
   waiting time, turnaround, unfinished jobs, SLA violations and lateness
-  (evaluation-only deadlines of arrival + 3 × duration), queue length and
+  (deadlines of arrival + 3 × duration, not seen by schedulers), queue length and
   utilisation.
 - **Gymnasium environment.** `env/gym_env.py` exposes the simulator as a
   Gymnasium environment with 26 actions (five window slots × five servers,
-  plus no-op), an action mask and a 47-value observation. The reward is a
-  placeholder (0.0). Replaying each heuristic through it reproduces the
-  simulator's results exactly.
+  plus no-op), an action mask and a 47-value observation. Each simulated
+  tick costs alpha × (queued jobs) + beta × (SLA lateness accrued that tick),
+  with alpha = beta = 1 by default. An undiscounted complete episode
+  therefore returns minus (total waiting time + total SLA lateness). See
+  [docs/DESIGN.md](docs/DESIGN.md#reward). Replaying each heuristic through
+  it reproduces the simulator's results exactly.
 
-Not yet implemented: reward design, the stress workload profile, an energy
+Not yet implemented: the stress workload profile, an energy
 model (not informative with always-on servers; see the protocol), RL agents
 (Q-learning, DQN, PPO) and autoscaling.
 
@@ -55,7 +58,7 @@ env/
   workload.py            JobSpec, instantiate_jobs, validate_workload, fixed 10-job workload
   workload_generator.py  WorkloadConfig, distributions, burst schedule, profiles, offered load
   simulator.py           Discrete-time loop, Scheduler interface, metrics
-  gym_env.py             Gymnasium environment: actions, action mask, observation
+  gym_env.py             Gymnasium environment: actions, action mask, observation, reward
 schedulers/              fcfs.py, sjf.py, best_fit.py, round_robin.py, random_valid.py
 evaluation/runner.py     Runs every policy on identical generated workloads
 tests/                   pytest suite
@@ -148,5 +151,7 @@ trace of every job's server, start time and completion time.
   docs/RESULTS.md.
 - CPU and RAM demands are sampled independently, and SJF assumes it knows
   each job's exact duration.
-- SLA deadlines are a modelling assumption (k = 3) used for evaluation only;
-  energy and the stress profile are not implemented.
+- SLA deadlines are a modelling assumption (k = 3) used for evaluation and
+  the reward. The equal reward weights are an initial assumption, not yet
+  tested by sensitivity analysis. Energy and the stress profile are not
+  implemented.
