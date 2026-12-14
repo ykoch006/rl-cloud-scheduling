@@ -140,7 +140,7 @@ class SimulationMetrics:
         average_waiting_time, it cannot look better just because the slowest
         jobs never started.
         """
-        waits = self._censored_waits()
+        waits = self.censored_waits()
         return fmean(waits) if waits else None
 
     @property
@@ -150,7 +150,7 @@ class SimulationMetrics:
         A percentile never decreases when any value increases, so this is a
         lower bound on the true 95th percentile wait.
         """
-        waits = self._censored_waits()
+        waits = self.censored_waits()
         return float(np.percentile(waits, 95)) if waits else None
 
     @property
@@ -165,10 +165,15 @@ class SimulationMetrics:
             if job.arrival_time < self.total_duration
         ]
 
-    def _censored_waits(self) -> list[int]:
+    def censored_waits(self) -> list[int]:
+        """Censored wait of every arrived job, as in censored_average_waiting_time."""
+        return [wait for _, wait in self.censored_job_waits()]
+
+    def censored_job_waits(self) -> list[tuple[Job, int]]:
+        """(job, wait) per arrived job: real wait if started, otherwise run end - arrival."""
         return [
-            job.waiting_time if job.start_time is not None
-            else self.total_duration - job.arrival_time
+            (job, job.waiting_time if job.start_time is not None
+             else self.total_duration - job.arrival_time)
             for job in self._arrived_jobs()
         ]
 
@@ -290,12 +295,16 @@ class Simulator:
         scheduler: Scheduler,
         jobs: list[Job],
         candidate_limit: int = CANDIDATE_LIMIT,
+        record_events: bool = True,
     ) -> None:
         self.cluster = cluster
         self.scheduler = scheduler
         self.candidate_limit = candidate_limit
         self.pending_jobs = sorted(jobs, key=lambda job: (job.arrival_time, job.id))
         self.current_time = 0
+        # The event log formats every queued job id each tick, which is O(queue)
+        # work unrelated to scheduling; benchmarks turn it off.
+        self.record_events = record_events
         self.events: list[tuple[int, str]] = []
         self.metrics = SimulationMetrics(total_jobs=len(jobs))
 
@@ -361,7 +370,7 @@ class Simulator:
 
     def finish_tick(self) -> None:
         """Phases 3 and 4: record metrics, advance running jobs, move to the next tick."""
-        if self.cluster.queued_jobs:
+        if self.record_events and self.cluster.queued_jobs:
             waiting = ", ".join(str(job.id) for job in self.cluster.queued_jobs)
             self._log(self.current_time, f"Waiting in queue: jobs {waiting}")
         self.metrics.record(self.cluster)
@@ -377,7 +386,8 @@ class Simulator:
         return self.metrics
 
     def _log(self, time: int, message: str) -> None:
-        self.events.append((time, message))
+        if self.record_events:
+            self.events.append((time, message))
 
     def _admit_arrivals(self) -> None:
         while self.pending_jobs and self.pending_jobs[0].arrival_time <= self.current_time:

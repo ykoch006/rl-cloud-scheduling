@@ -374,7 +374,7 @@ def test_tick_rewards_match_independently_computed_costs(profile, drain):
         # Accrued costs are lower bounds on the eventual ones.
         assert env.metrics.unfinished_count > 0
         assert waiting == pytest.approx(
-            env.metrics.censored_average_waiting_time * len(env.metrics._censored_waits()))
+            env.metrics.censored_average_waiting_time * len(env.metrics.censored_waits()))
         assert lateness <= sla.total_lateness
     assert waiting > 0 or profile == "light"
 

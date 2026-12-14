@@ -64,6 +64,9 @@ env/
   gym_env.py             Gymnasium environment: actions, action mask, observation, reward
 schedulers/              fcfs.py, sjf.py, best_fit.py, round_robin.py, random_valid.py
 evaluation/runner.py     Runs every policy on identical generated workloads
+evaluation/benchmark.py  Scalability benchmark: isolated, resumable runs with timing and operation counts
+evaluation/benchmark_summary.py  Median / IQR summaries, paired differences and timing repeats
+experiments/             Benchmark experiment files (pilot, core, extended)
 evaluation/run_details.py  Per-job and per-server tables of one run, for the dashboard
 dashboard.py             Streamlit dashboard
 tests/                   pytest suite
@@ -130,6 +133,15 @@ reported next to the waiting times. `--sla-slowdown` changes the SLA
 deadline factor (default 3). For bursty workloads the runner also
 prints the mean queue length across the burst cycle. Column definitions are
 in [docs/EXPERIMENT_PROTOCOL.md](docs/EXPERIMENT_PROTOCOL.md).
+
+**Scalability benchmark.** Scenarios vary cluster size, mean load, burst
+intensity and candidate window at fixed job sizes. Each run is a separate
+process with a timeout, and records go to `results/<experiment>/`:
+
+```bash
+python -m evaluation.benchmark run experiments/scalability_pilot.json
+python -m evaluation.benchmark summarise results/scalability_pilot
+```
 
 **Dashboard.** Install the extra dependency once, then launch it from the
 repository root:

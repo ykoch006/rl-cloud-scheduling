@@ -13,6 +13,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from statistics import fmean
 
+from env.candidates import CANDIDATE_LIMIT
 from env.cluster import Cluster
 from env.validation import is_integer
 from env.simulator import SLA_SLOWDOWN, Scheduler, SimulationMetrics, Simulator
@@ -62,12 +63,14 @@ def run_policy(
     server_count: int = REFERENCE_SERVER_COUNT,
     server_cpu: float = REFERENCE_SERVER_CPU,
     server_memory: float = REFERENCE_SERVER_MEMORY,
+    candidate_limit: int = CANDIDATE_LIMIT,
+    record_events: bool = True,
 ) -> SimulationMetrics:
     for name, value in (("horizon", horizon), ("drain", drain)):
         if not is_integer(value) or value < 0:
             raise ValueError(f"{name} must be an integer >= 0, got {value!r}")
     cluster = Cluster(servers=reference_servers(server_count, server_cpu, server_memory))
-    simulator = Simulator(cluster, scheduler, instantiate_jobs(specs))
+    simulator = Simulator(cluster, scheduler, instantiate_jobs(specs), candidate_limit, record_events)
     return simulator.run(max_timesteps=horizon + drain)
 
 
