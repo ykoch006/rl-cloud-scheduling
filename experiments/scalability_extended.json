@@ -1,0 +1,31 @@
+{
+  "name": "scalability_extended",
+  "reference": {
+    "servers": 5,
+    "server_cpu": 100,
+    "server_memory": 64,
+    "candidate_limit": 5,
+    "cpu_load": 0.70,
+    "burst_multiplier": 1,
+    "horizon": 1000,
+    "drain": 500,
+    "sla_slowdown": 3
+  },
+  "scenarios": [
+    {"id": "reference"},
+    {"id": "servers-10", "servers": 10},
+    {"id": "servers-25", "servers": 25},
+    {"id": "servers-50", "servers": 50},
+    {"id": "load-0.50", "cpu_load": 0.50},
+    {"id": "load-0.85", "cpu_load": 0.85},
+    {"id": "load-0.95", "cpu_load": 0.95},
+    {"id": "burst-2", "burst_multiplier": 2},
+    {"id": "burst-4", "burst_multiplier": 4},
+    {"id": "window-10", "candidate_limit": 10},
+    {"id": "window-25", "candidate_limit": 25}
+  ],
+  "workload_seeds": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+  "policies": ["fcfs-backfill", "sjf", "best-fit", "round-robin", "random-valid", "fcfs-strict"],
+  "random_policy_seeds": [0],
+  "timeout_seconds": 900
+}
