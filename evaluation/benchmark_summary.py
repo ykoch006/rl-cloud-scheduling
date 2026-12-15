@@ -13,6 +13,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 from statistics import fmean
+from typing import Callable
 
 import numpy as np
 
@@ -73,15 +74,17 @@ def describe(values: list[float]) -> dict:
             "mean": fmean(values)}
 
 
-def per_seed_values(records: list[dict]) -> dict[tuple[str, str], dict[int, dict]]:
-    """(scenario, policy) -> workload seed -> metric values averaged over policy seeds."""
+def per_seed_values(
+    records: list[dict], values: Callable[[dict], dict] = metric_values
+) -> dict[tuple[str, str], dict[int, dict]]:
+    """(scenario, policy) -> workload seed -> `values` of each record averaged over policy seeds."""
     replicates = defaultdict(lambda: defaultdict(list))
     for record in records:
         if record["kind"] != "quality" or record["status"] != "ok":
             continue
         spec = record["spec"]
         key = (spec["scenario"]["id"], spec["policy"])
-        replicates[key][spec["workload_seed"]].append(metric_values(record))
+        replicates[key][spec["workload_seed"]].append(values(record))
     result = {}
     for key, seeds in replicates.items():
         result[key] = {}
@@ -128,15 +131,18 @@ def summary_rows(plan: list[dict], records: list[dict]) -> list[dict]:
     return rows
 
 
-def paired_rows(records: list[dict]) -> list[dict]:
+def paired_rows(
+    records: list[dict], metrics: tuple[str, ...] = PAIRED_METRICS,
+    values: Callable[[dict], dict] = metric_values,
+) -> list[dict]:
     """Per-seed differences policy - FCFS-backfill on the same workloads (positive = worse)."""
-    seeds = per_seed_values(records)
+    seeds = per_seed_values(records, values)
     rows = []
     for (scenario, policy), values in seeds.items():
         baseline = seeds.get((scenario, BASELINE))
         if policy == BASELINE or baseline is None:
             continue
-        for metric in PAIRED_METRICS:
+        for metric in metrics:
             diffs = [values[s][metric] - baseline[s][metric] for s in values.keys() & baseline.keys()
                      if values[s][metric] is not None and baseline[s][metric] is not None]
             rows.append({"scenario": scenario, "policy": policy, "metric": metric,

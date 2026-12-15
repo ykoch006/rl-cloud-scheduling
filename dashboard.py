@@ -2,12 +2,15 @@
 
     streamlit run dashboard.py
 
-Generates one workload, runs one policy on it through evaluation.runner, and
-shows the outcome, the per-server allocation and every job's placement.
+The Simulator view generates one workload, runs one policy on it through
+evaluation.runner, and shows the outcome, the per-server allocation and every
+job's placement. The Scalability experiments view (dashboard_benchmarks.py)
+plots benchmark results already saved under results/.
 """
 
 import streamlit as st
 
+import dashboard_benchmarks
 from env.workload import validate_workload
 from env.workload_generator import (
     DEFAULT_DRAIN,
@@ -23,6 +26,12 @@ from evaluation.run_details import job_rows, server_rows, server_summary_rows
 from evaluation.runner import PRIMARY_POLICIES, REFERENCE_POLICIES, RunResult, run_policy, summarise
 
 POLICIES = {**PRIMARY_POLICIES, **REFERENCE_POLICIES}
+
+view = st.sidebar.radio("View", ["Simulator", "Scalability experiments"])
+if view == "Scalability experiments":
+    st.set_page_config(layout="wide")
+    dashboard_benchmarks.show()
+    st.stop()
 
 st.title("Cloud scheduling simulator")
 

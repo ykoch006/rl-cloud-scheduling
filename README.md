@@ -33,9 +33,10 @@ Implemented:
   therefore returns minus (total waiting time + total SLA lateness). See
   [docs/DESIGN.md](docs/DESIGN.md#reward). Replaying each heuristic through
   it reproduces the simulator's results exactly.
-- **Dashboard.** `dashboard.py` is a single-page Streamlit interface that
-  runs one heuristic on one generated workload and shows its outcome,
-  per-server allocation and job placements.
+- **Dashboard.** `dashboard.py` is a Streamlit interface with two views.
+  Simulator runs one heuristic on one generated workload and shows its
+  outcome, per-server allocation and job placements. Scalability
+  experiments plots saved benchmark results without re-running them.
 
 Not yet implemented: the stress workload profile, an energy
 model (not informative with always-on servers; see the protocol), RL agents
@@ -69,6 +70,7 @@ evaluation/benchmark_summary.py  Median / IQR summaries, paired differences and 
 experiments/             Benchmark experiment files (pilot, core, extended)
 evaluation/run_details.py  Per-job and per-server tables of one run, for the dashboard
 dashboard.py             Streamlit dashboard
+dashboard_benchmarks.py  Dashboard view of saved scalability results
 tests/                   pytest suite
 docs/                    Design, assumptions, protocol and results
 main.py                  Deterministic demo, or a stochastic workload summary
@@ -165,6 +167,17 @@ other capacities or server counts keep the same jobs, so the effective
 load changes. A capacity too small for some generated job is reported as
 an error rather than changing the workload.
 
+The Scalability experiments view lists every directory under `results/`
+that has a `manifest.json`. It reads `summary.csv`, `paired.csv`,
+`timing.csv` and the run records, and if the CSVs are missing or older than
+the records it applies the same summary functions to the records. It never
+re-runs a simulation. Tabs plot cluster size, offered load, burst intensity
+and candidate window, each against the reference scenario only, plus
+waiting times by job size, paired differences from FCFS-backfill and timing
+repeats. Points are medians over workload seeds, and the bars span Q1 to Q3
+over those seeds. Each figure has a CSV download, and its camera button
+saves SVG or PNG as chosen in the sidebar.
+
 ## Tests
 
 ```bash
@@ -178,7 +191,9 @@ metrics, the comparison runner and the Gymnasium environment.
 and checks that the results match a direct simulator run exactly.
 `tests/test_dashboard.py` checks that the dashboard's summary matches the
 runner for every policy; its dashboard tests are skipped if Streamlit is not
-installed. `tests/test_simulator.py` checks the demo workload against a hand-worked
+installed. `tests/test_dashboard_benchmarks.py` covers the experiments view:
+discovery, missing and out-of-date results, sweep selection, medians and
+quartiles, policy filtering, job-size statistics and missing timing data. `tests/test_simulator.py` checks the demo workload against a hand-worked
 trace of every job's server, start time and completion time.
 
 ## Limitations
