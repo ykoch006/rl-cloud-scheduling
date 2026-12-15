@@ -6,3 +6,4 @@ venv/
 *.egg-info/
 supervisor_summary_*.md
 results/
+/.claude/
