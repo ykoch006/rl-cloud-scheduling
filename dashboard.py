@@ -6,12 +6,14 @@ The Simulator view generates one workload, runs one policy on it with fixed
 capacity or threshold-based autoscaling, and shows the outcome, server
 counts, scaling events, energy, the per-server allocation and every job's
 placement. The Scalability experiments view (dashboard_benchmarks.py) plots
-benchmark results already saved under results/.
+benchmark results already saved under results/. The RL training view
+(dashboard_training.py) trains the tabular Q-learning agent in the background.
 """
 
 import streamlit as st
 
 import dashboard_benchmarks
+import dashboard_training
 from env.autoscaler import FixedCapacityController, ThresholdConfig, ThresholdController
 from env.capacity import CapacityConfig
 from env.workload import validate_workload
@@ -31,10 +33,13 @@ from evaluation.runner import PRIMARY_POLICIES, REFERENCE_POLICIES, RunResult, s
 
 POLICIES = {**PRIMARY_POLICIES, **REFERENCE_POLICIES}
 
-view = st.sidebar.radio("View", ["Simulator", "Scalability experiments"])
+view = st.sidebar.radio("View", ["Simulator", "Scalability experiments", "RL training"])
 if view == "Scalability experiments":
     st.set_page_config(layout="wide")
     dashboard_benchmarks.show()
+    st.stop()
+if view == "RL training":
+    dashboard_training.show()
     st.stop()
 
 st.title("Cloud scheduling simulator")

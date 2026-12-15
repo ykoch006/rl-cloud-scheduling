@@ -42,19 +42,42 @@ Implemented:
   (`env/energy.py`). `evaluation/autoscaling.py` compares the two
   controllers under FCFS-backfill on identical workloads. Without
   autoscaling the simulator reproduces its earlier results exactly.
-- **Dashboard.** `dashboard.py` is a Streamlit interface with two views.
+- **Tabular Q-learning prototype.** `agents/q_learning.py` trains a
+  dictionary-based Q-table with masked epsilon-greedy exploration on a
+  small, simplified scheduling problem built from the existing simulator:
+  2 servers of 2 CPU / 2 RAM units, 8 jobs per episode of four types
+  (1 or 2 units, 1 or 3 ticks) and a candidate window of 2. Rewards are
+  per tick and discounted per elapsed tick, so steps covering zero or
+  several ticks are handled exactly. It is a pilot for the learning
+  pipeline, not a result for the full-scale comparison. In the pilot runs
+  it beat random-valid, FCFS-backfill and best-fit but not SJF.
+- **Dashboard.** `dashboard.py` is a Streamlit interface with three views.
   Simulator runs one heuristic on one generated workload, with fixed
   capacity or threshold autoscaling, and shows its outcome, server counts,
   scaling events, energy, per-server allocation and job placements.
   Scalability experiments plots saved benchmark results without re-running
-  them.
+  them. RL training trains the tabular Q-learning agent in the background
+  with live progress and a learning curve, validates it periodically,
+  saves the best validated Q-table with its settings and Git commit, and
+  evaluates it on the final-test workloads only on request.
 
 The autoscaling infrastructure was brought forward, ahead of the RL agents,
 without changing the research objectives or the planned comparisons
 ([docs/EXPERIMENT_PROTOCOL.md](docs/EXPERIMENT_PROTOCOL.md)).
 
-Not yet implemented: the stress workload profile, RL agents (Q-learning,
-DQN, PPO) and the joint scheduling and autoscaling environment.
+The Q-learning prototype uses its own workload generator and seed ranges,
+separate from the full-scale experiments (`SEED_RANGES` in
+`env/workload_generator.py`). Training episode i uses seed i; validation
+uses seeds 1,000,000,000–1,000,000,099 and final testing
+3,000,000,000–3,000,000,199 (`agents/q_learning.py`), and training is
+limited to fewer episodes than the first validation seed, so the three
+never overlap. Its training seeds are small integers like the full-scale
+training range, but they feed a different generator, so they produce
+unrelated workloads.
+
+Not yet implemented: the stress workload profile, DQN and PPO agents for
+the full-scale scheduling environment, and the joint scheduling and
+autoscaling environment.
 
 ## Documentation
 
@@ -219,6 +242,26 @@ waiting times by job size, paired differences from FCFS-backfill and timing
 repeats. Points are medians over workload seeds, and the bars span Q1 to Q3
 over those seeds. Each figure has a CSV download, and its camera button
 saves SVG or PNG as chosen in the sidebar.
+
+**Tabular Q-learning prototype.** `agents/q_learning.py` trains a tabular
+Q-learning agent on a small, simplified problem (2 servers, 8 jobs of four
+types, candidate window of 2). The CLI trains once, then compares the
+greedy policy with the heuristics on the validation workloads and saves a
+learning curve to `results/q_learning/`:
+
+```bash
+python -m agents.q_learning --episodes 1000 --alpha 0.1 --gamma 0.99 --seed 0
+```
+
+In the dashboard's RL training view, set the episodes, learning rate,
+gamma, epsilon schedule, agent seed and validation interval, then press
+Start training. Training runs in the background; the best Q-table on the
+validation workloads and `training.json` (Git commit, settings, seed
+conventions, training time, curves) are saved to
+`results/rl_training/<run>/`. Final-test workloads are used only when
+"Evaluate best checkpoint on test workloads" is pressed. Training episode i
+uses workload seed i; validation and test seeds are fixed, disjoint ranges
+in `agents/q_learning.py`.
 
 ## Tests
 
