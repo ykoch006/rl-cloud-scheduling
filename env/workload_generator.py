@@ -38,6 +38,15 @@ REFERENCE_SERVER_COUNT = 5
 # (scope §7.1 provisional value). Used by the runner and the Gymnasium env.
 DEFAULT_DRAIN = 500
 
+# Workload seed ranges (docs/EXPERIMENT_PROTOCOL.md, Seeds). Training and
+# development pilots use the first, tuning decisions are checked on the
+# second, and the third is used only for the final evaluation.
+SEED_RANGES = {
+    "training": range(0, 1000),
+    "validation": range(10000, 10100),
+    "test": range(20000, 20100),
+}
+
 
 def reference_servers(
     count: int = REFERENCE_SERVER_COUNT,

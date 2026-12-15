@@ -7,7 +7,13 @@ from env.server import Server
 from env.simulator import Simulator
 from env.workload import instantiate_jobs
 from env.workload_generator import generate_workload, profile_config
-from evaluation.run_details import job_rows, server_rows, server_summary_rows
+from evaluation.autoscaling import capacity_summary, compare_controllers
+from evaluation.run_details import (
+    job_rows,
+    scaling_event_rows,
+    server_rows,
+    server_summary_rows,
+)
 from evaluation.runner import (
     PRIMARY_POLICIES,
     REFERENCE_POLICIES,
@@ -79,6 +85,22 @@ def test_server_summary_counts_every_placed_job():
     assert sum(row["jobs placed"] for row in rows) == placed
 
 
+def test_server_summary_and_scaling_events_from_an_autoscaling_run():
+    results = compare_controllers("bursty", [0], 200, 100, controllers=["threshold"])
+    metrics = results[0].metrics
+
+    rows = server_summary_rows(metrics)
+    assert [row["server"] for row in rows] == list(range(1, 11))
+    assert sum(row["active ticks"] for row in rows) == metrics.capacity.active_server_ticks
+    events = scaling_event_rows(metrics)
+    assert [row["tick"] for row in events] == sorted(row["tick"] for row in events)
+    assert sum(row["event"] == "start" for row in events) == metrics.capacity.activations
+
+
+def test_runs_without_capacity_have_no_scaling_events():
+    assert scaling_event_rows(run_policy(medium_specs(), BestFitScheduler(), 100, 0)) == []
+
+
 # --- Dashboard ---------------------------------------------------------------
 
 
@@ -106,6 +128,44 @@ def test_dashboard_shows_an_error_when_jobs_cannot_fit():
     app.sidebar.button[0].click().run()
 
     assert "do not fit on any server" in app.error[0].value
+    assert not app.dataframe
+
+
+def test_dashboard_fixed_capacity_shows_energy_without_scaling_events():
+    app = dashboard()
+    app.sidebar.button[0].click().run()
+
+    capacity = app.dataframe[1].value.to_dict("records")[0]
+    assert capacity["policy"] == "fixed"
+    assert capacity["mean srv"] == 5 and capacity["starts"] == 0
+    assert capacity["energy T"] > 0
+    assert not app.exception
+
+
+def test_dashboard_threshold_autoscaling_matches_the_autoscaling_runner():
+    app = dashboard()
+    app.sidebar.selectbox[1].set_value("fcfs-backfill")
+    app.sidebar.selectbox[2].set_value("threshold").run()
+    app.sidebar.button[0].click().run()
+
+    expected = compare_controllers("medium", [0], 500, 500, controllers=["threshold"])
+    [expected_row] = summarise(expected, 500)
+    assert app.dataframe[0].value.to_dict("records") == [{**expected_row,
+                                                          "policy": "fcfs-backfill"}]
+    assert app.dataframe[1].value.to_dict("records") == capacity_summary(expected, 500)
+    events = app.dataframe[2].value
+    assert set(events["event"]) <= {"start", "active", "stop", "rejected"}
+    assert len(events) > 0
+    assert not app.exception
+
+
+def test_dashboard_reports_invalid_autoscaling_settings():
+    app = dashboard()
+    app.sidebar.selectbox[2].set_value("threshold").run()
+    app.sidebar.number_input[7].set_value(4)          # maximum below the initial 5 servers
+    app.sidebar.button[0].click().run()
+
+    assert "Invalid autoscaling settings" in app.error[0].value
     assert not app.dataframe
 
 
