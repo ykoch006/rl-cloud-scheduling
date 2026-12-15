@@ -392,6 +392,7 @@ class Simulator:
             recent_cpu_utilisation=tuple(metrics.cluster_cpu_utilisation[recent]),
             recent_memory_utilisation=tuple(metrics.cluster_memory_utilisation[recent]),
             recent_queue_length=tuple(metrics.queue_length[recent]),
+            recent_active_servers=tuple(capacity.log.active_servers[recent]),
         )
 
     def request_scaling(self, action: ScalingAction) -> bool:

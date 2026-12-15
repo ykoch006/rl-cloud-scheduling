@@ -24,7 +24,9 @@ class ScalingView:
     Counts and feasibility describe the current tick, after lifecycle
     transitions and arrivals. The `recent_*` tuples hold the post-scheduling
     measurements of the ticks since the previous decision tick (oldest first,
-    empty at tick 0), exactly as SimulationMetrics records them.
+    empty at tick 0), exactly as SimulationMetrics and CapacityLog record
+    them. Utilisation in each of those ticks is relative to the servers
+    active in that tick, given by `recent_active_servers`.
     """
 
     time: int
@@ -35,6 +37,7 @@ class ScalingView:
     recent_cpu_utilisation: tuple[float, ...]
     recent_memory_utilisation: tuple[float, ...]
     recent_queue_length: tuple[int, ...]
+    recent_active_servers: tuple[int, ...]
 
 
 class Autoscaler(Protocol):
@@ -76,8 +79,10 @@ class ThresholdConfig:
 class ThresholdController:
     """Reactive threshold autoscaling: add a server under pressure, remove one when demand is low.
 
-    The rules are defined in docs/DESIGN.md (Controller interface). Servers
-    that are still starting count as provisioned capacity when scaling up.
+    The rules are defined in docs/DESIGN.md (Controller interface). Each
+    recent measurement is first re-expressed on the servers active now,
+    using the number active when it was taken. Servers that are still
+    starting count as provisioned capacity when scaling up.
     An action the capacity manager would refuse is not requested. It keeps a
     short history, so use a new instance for each run.
     """
@@ -98,13 +103,18 @@ class ThresholdController:
             return ScalingAction.HOLD
 
         config = self.config
-        provisioned = view.active_servers + view.starting_servers
-        utilisation = [max(c, m) for c, m in zip(view.recent_cpu_utilisation,
-                                                 view.recent_memory_utilisation)]
+        active = view.active_servers
+        provisioned = active + view.starting_servers
+        # Reserved demand in tick t is utilisation x servers active in t; dividing by the
+        # servers active now gives the utilisation that demand would mean today. The
+        # ratio is exactly 1 when the count did not change.
+        utilisation = [max(c, m) * (n / active) for c, m, n in zip(
+            view.recent_cpu_utilisation, view.recent_memory_utilisation,
+            view.recent_active_servers)]
         mean_utilisation = sum(utilisation) / len(utilisation)
         mean_queue = sum(view.recent_queue_length) / len(view.recent_queue_length)
         pressure = (
-            mean_utilisation * view.active_servers / provisioned >= config.scale_up_utilisation
+            mean_utilisation * active / provisioned >= config.scale_up_utilisation
             or mean_queue / provisioned >= config.scale_up_backlog
         )
         if pressure:
@@ -113,9 +123,9 @@ class ThresholdController:
 
         low = (
             view.starting_servers == 0
-            and view.active_servers > 1
+            and active > 1
             and not any(view.recent_queue_length)
-            and max(utilisation) * view.active_servers / (view.active_servers - 1)
+            and max(utilisation) * active / (active - 1)
             <= config.scale_down_utilisation
         )
         self._low_streak.append(low)

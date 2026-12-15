@@ -118,6 +118,8 @@ def test_scaling_view_reports_lifecycle_and_only_past_measurements():
     assert second.recent_cpu_utilisation == (1.0,)
     assert second.recent_queue_length == (1,)
     assert third.active_servers == 2 and third.starting_servers == 0
+    assert second.recent_active_servers == third.recent_active_servers == (1,)
+    assert controller.views[3].recent_active_servers == (2,)
 
 
 def test_startup_delay_zero_lets_a_new_server_take_jobs_in_the_same_tick():
@@ -203,13 +205,15 @@ def test_invalid_simulator_wiring_is_rejected():
 # --- Threshold controller --------------------------------------------------------
 
 
-def view(time=5, active=5, starting=0, cpu=(0.5,), memory=None, queue=(0,), up=True, down=True):
+def view(time=5, active=5, starting=0, cpu=(0.5,), memory=None, queue=(0,), up=True, down=True,
+         history=None):
     memory = tuple(0.0 for _ in cpu) if memory is None else memory
+    history = tuple(active for _ in cpu) if history is None else history
     return ScalingView(
         time=time, active_servers=active, starting_servers=starting,
         can_scale_up=up, can_scale_down=down, recent_cpu_utilisation=tuple(cpu),
         recent_memory_utilisation=tuple(memory),
-        recent_queue_length=tuple(queue),
+        recent_queue_length=tuple(queue), recent_active_servers=tuple(history),
     )
 
 
@@ -261,6 +265,57 @@ def test_threshold_restarts_the_scale_down_streak_when_capacity_changes():
     assert controller.decide(view(time=15, active=6, cpu=(0.1,))) is HOLD
     assert controller.decide(view(time=20, active=6, cpu=(0.1,))) is HOLD
     assert controller.decide(view(time=25, active=6, cpu=(0.1,))) is DOWN
+
+
+@pytest.mark.parametrize("resource", ["cpu", "memory"])
+def test_threshold_rescales_each_measurement_by_the_servers_active_when_it_was_taken(resource):
+    # Five servers were 85% busy and a sixth became active at this decision
+    # tick: that demand fills 0.85 x 5 / 6 = 0.71 of six servers, below 0.80.
+    idle, busy = (0.0,) * 5, (0.85,) * 5
+    load = dict(cpu=busy, memory=idle) if resource == "cpu" else dict(cpu=idle, memory=busy)
+    assert ThresholdController().decide(view(active=6, history=(5,) * 5, **load)) is HOLD
+    assert ThresholdController().decide(view(active=5, history=(5,) * 5, **load)) is UP
+
+
+def test_threshold_pressure_with_capacity_added_part_way_through_the_window():
+    # Demand 4.75, 4.75, 4.8, 4.8, 4.8 servers: a mean of 0.797 of six servers.
+    cpu, history = (0.95, 0.95, 0.80, 0.80, 0.80), (5, 5, 6, 6, 6)
+    assert ThresholdController().decide(view(active=6, cpu=cpu, history=history)) is HOLD
+    assert ThresholdController().decide(view(active=6, cpu=cpu, history=(6,) * 5)) is UP
+
+
+@pytest.mark.parametrize("cpu, history, expected", [
+    # Capacity rose in the window: peak demand 0.58 x 5 = 2.9 servers, 0.58 of
+    # five, so one server can go; 0.58 read as six-server utilisation could not.
+    ((0.58, 0.58, 0.40, 0.40, 0.40), (5, 5, 6, 6, 6), DOWN),
+    ((0.58, 0.58, 0.40, 0.40, 0.40), (6,) * 5, HOLD),
+    # Capacity fell in the window: peak demand 0.45 x 6 = 2.7 servers, 0.675 of
+    # four, so no server can go; 0.45 read as five-server utilisation could.
+    ((0.45, 0.45, 0.45, 0.45, 0.45), (6, 6, 5, 5, 5), HOLD),
+    ((0.45, 0.45, 0.45, 0.45, 0.45), (5,) * 5, DOWN),
+])
+def test_threshold_projects_scale_down_from_peak_demand_in_servers(cpu, history, expected):
+    controller = ThresholdController()
+    active = history[-1]
+    decisions = [controller.decide(view(time=t, active=active, cpu=cpu, history=history))
+                 for t in (5, 10, 15)]
+    assert decisions == [HOLD, HOLD, expected]
+
+
+def test_threshold_does_not_rescale_up_when_a_started_server_becomes_active():
+    # Server 1 is 90% busy throughout. The server requested at tick 5 is
+    # active from tick 10; the 90% measured on one server then means 45% of
+    # two, so no third server is started even with no cooldown.
+    cluster = Cluster(servers=reference_servers(3))
+    capacity = CapacityManager(cluster, CapacityConfig(1, 1, 3, 5, 5, 0))
+    job = Job(id=1, arrival_time=0, duration=40, cpu_required=90.0, memory_required=1.0)
+    simulator = Simulator(cluster, FCFSScheduler(), [job], capacity=capacity,
+                          autoscaler=ThresholdController())
+    metrics = simulator.run(30)
+
+    assert metrics.capacity.activations == 1
+    assert metrics.capacity.active_servers[9:11] == [1, 2]
+    assert metrics.capacity.peak_active == 2
 
 
 def test_threshold_never_scales_down_while_a_server_is_starting():
