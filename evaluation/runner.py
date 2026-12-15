@@ -58,6 +58,12 @@ class RunResult:
     metrics: SimulationMetrics
 
 
+def _check_limits(horizon: int, drain: int) -> None:
+    for name, value in (("horizon", horizon), ("drain", drain)):
+        if not is_integer(value) or value < 0:
+            raise ValueError(f"{name} must be an integer >= 0, got {value!r}")
+
+
 def run_policy(
     specs: Sequence[JobSpec], scheduler: Scheduler, horizon: int, drain: int,
     server_count: int = REFERENCE_SERVER_COUNT,
@@ -66,9 +72,7 @@ def run_policy(
     candidate_limit: int = CANDIDATE_LIMIT,
     record_events: bool = True,
 ) -> SimulationMetrics:
-    for name, value in (("horizon", horizon), ("drain", drain)):
-        if not is_integer(value) or value < 0:
-            raise ValueError(f"{name} must be an integer >= 0, got {value!r}")
+    _check_limits(horizon, drain)
     cluster = Cluster(servers=reference_servers(server_count, server_cpu, server_memory))
     simulator = Simulator(cluster, scheduler, instantiate_jobs(specs), candidate_limit, record_events)
     return simulator.run(max_timesteps=horizon + drain)

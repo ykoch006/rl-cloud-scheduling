@@ -24,16 +24,32 @@ def job_rows(metrics: SimulationMetrics) -> list[dict]:
 
 
 def server_summary_rows(metrics: SimulationMetrics) -> list[dict]:
-    """Jobs placed on each server and its mean utilisation over the whole run."""
+    """Jobs placed on each server and its mean utilisation over the whole run.
+
+    With a capacity log, each row also gives the ticks the server was active.
+    """
     jobs = metrics.completed_jobs + metrics.unfinished_jobs
-    return [
-        {
+    rows = []
+    for server_id in metrics.server_cpu_utilisation:
+        row = {
             "server": server_id,
             "jobs placed": sum(job.server_id == server_id for job in jobs),
             "mean CPU %": 100 * metrics.average_server_cpu_utilisation(server_id),
             "mean RAM %": 100 * metrics.average_server_memory_utilisation(server_id),
         }
-        for server_id in metrics.server_cpu_utilisation
+        if metrics.capacity is not None:
+            row["active ticks"] = metrics.capacity.uptime[server_id]
+        rows.append(row)
+    return rows
+
+
+def scaling_event_rows(metrics: SimulationMetrics) -> list[dict]:
+    """One row per scaling event, oldest first (empty without a capacity log)."""
+    if metrics.capacity is None:
+        return []
+    return [
+        {"tick": e.time, "event": e.kind, "server": e.server_id, "detail": e.detail}
+        for e in metrics.capacity.events
     ]
 
 

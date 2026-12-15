@@ -6,8 +6,11 @@ from typing import Protocol
 
 import numpy as np
 
+from env.autoscaler import Autoscaler, ScalingView
 from env.candidates import CANDIDATE_LIMIT, CandidateRule, select_candidates
+from env.capacity import CapacityLog, CapacityManager, ScalingAction
 from env.cluster import Cluster
+from env.energy import EnergyMeter
 from env.job import Job
 from env.server import Server
 from env.validation import is_finite_number, is_integer
@@ -83,7 +86,11 @@ class SimulationMetrics:
 
     Utilisation and queue length are sampled once per timestep, after
     scheduling, so they describe the state of the cluster during that
+    timestep. Cluster utilisation is relative to the servers active in that
     timestep.
+
+    `capacity` and `energy` are set only when the run used a capacity
+    manager or an energy meter.
     """
 
     queue_length: list[int] = field(default_factory=list)
@@ -97,6 +104,8 @@ class SimulationMetrics:
     total_jobs: int = 0
     rejected_placements: int = 0
     total_duration: int = 0
+    capacity: CapacityLog | None = None
+    energy: EnergyMeter | None = None
 
     def record(self, cluster: Cluster) -> None:
         """Take one sample of the cluster's current state."""
@@ -273,20 +282,27 @@ class Simulator:
 
     Each timestep `t` does, in order:
 
-    1. Move jobs whose arrival_time is `t` into the queue.
-    2. Repeatedly show the scheduler the current candidate window and apply
+    1. Server lifecycle: starting servers whose startup delay has elapsed
+       become active (autoscaling only).
+    2. Move jobs whose arrival_time is `t` into the queue.
+    3. Scaling: on a decision tick, ask the autoscaler for one action and
+       apply it if the capacity manager allows it (autoscaling only).
+    4. Repeatedly show the scheduler the current candidate window and apply
        its chosen placement, until it returns None or the window is empty.
-    3. Record metrics.
-    4. Advance every running job by one timestep. Jobs that finish are
+    5. Record metrics, and energy if an energy meter is attached.
+    6. Advance every running job by one timestep. Jobs that finish are
        completed at time `t + 1` and their resources are released, so they
        are free for the scheduler at the start of the next timestep.
+    7. Move to timestep `t + 1`.
 
     A job with duration `d` that starts at time `s` therefore completes at
     exactly `s + d`.
 
-    The simulator never decides where a job goes. That is entirely up to
-    the scheduler passed in, so different policies can be compared on the
-    same workload without changing this class.
+    The simulator never decides where a job goes or how many servers are
+    active. Those are up to the scheduler and the autoscaler passed in, so
+    policies can be compared on the same workload without changing this
+    class. Without a capacity manager every server is active for the whole
+    run and phases 1 and 3 do nothing.
     """
 
     def __init__(
@@ -296,7 +312,15 @@ class Simulator:
         jobs: list[Job],
         candidate_limit: int = CANDIDATE_LIMIT,
         record_events: bool = True,
+        *,
+        capacity: CapacityManager | None = None,
+        autoscaler: Autoscaler | None = None,
+        energy: EnergyMeter | None = None,
     ) -> None:
+        if autoscaler is not None and capacity is None:
+            raise ValueError("an autoscaler needs a capacity manager")
+        if capacity is not None and capacity.cluster is not cluster:
+            raise ValueError("the capacity manager belongs to a different cluster")
         self.cluster = cluster
         self.scheduler = scheduler
         self.candidate_limit = candidate_limit
@@ -307,6 +331,13 @@ class Simulator:
         self.record_events = record_events
         self.events: list[tuple[int, str]] = []
         self.metrics = SimulationMetrics(total_jobs=len(jobs))
+        self.capacity = capacity
+        self.autoscaler = autoscaler
+        self.energy = energy
+        self._scaling_open = False
+        if capacity is not None:
+            self.metrics.capacity = capacity.log
+        self.metrics.energy = energy
 
     def is_finished(self) -> bool:
         """True when every job has arrived and completed."""
@@ -337,24 +368,79 @@ class Simulator:
     # same phases so that an agent's decisions go through identical code.
 
     def start_tick(self) -> None:
-        """Phase 1: move jobs that have arrived by now into the queue."""
+        """Phases 1-3: server lifecycle, arrivals, then the autoscaler's decision."""
+        if self.capacity is not None:
+            for server in self.capacity.advance_lifecycle(self.current_time):
+                self._log(self.current_time, f"Server {server.id} active")
         self._admit_arrivals()
+        self._scaling_open = True
+        if self.autoscaler is not None and self.capacity.is_decision_tick(self.current_time):
+            self.request_scaling(self.autoscaler.decide(self.scaling_view()))
+
+    def scaling_view(self) -> ScalingView:
+        """What an autoscaler may see now: capacity, feasibility and recent measurements."""
+        capacity = self._require_capacity()
+        t = self.current_time
+        recent = slice(max(0, t - capacity.config.decision_interval), t)
+        metrics = self.metrics
+        return ScalingView(
+            time=t,
+            active_servers=len(self.cluster.active_servers),
+            starting_servers=capacity.pending_activations,
+            can_scale_up=capacity.can_scale_up(t),
+            can_scale_down=capacity.can_scale_down(t),
+            recent_cpu_utilisation=tuple(metrics.cluster_cpu_utilisation[recent]),
+            recent_memory_utilisation=tuple(metrics.cluster_memory_utilisation[recent]),
+            recent_queue_length=tuple(metrics.queue_length[recent]),
+        )
+
+    def request_scaling(self, action: ScalingAction) -> bool:
+        """Phase 3: apply one scaling action if the capacity manager allows it.
+
+        Returns True if the action was HOLD or was applied, False if it was
+        refused. A future environment that makes scaling decisions itself
+        calls this between start_tick and scheduling; any other time raises.
+        """
+        capacity = self._require_capacity()
+        if not self._scaling_open:
+            raise RuntimeError("scaling requests are only accepted after start_tick and "
+                               "before the tick's first placement")
+        server = capacity.request(action, self.current_time)
+        if server is not None:
+            verb = "starting" if action is ScalingAction.SCALE_UP else "stopped"
+            self._log(self.current_time, f"Server {server.id} {verb}")
+            return True
+        if action is ScalingAction.HOLD:
+            return True
+        reason = capacity.log.events[-1].detail
+        self._log(self.current_time, f"Scaling {action.name} rejected: {reason}")
+        return False
+
+    def _require_capacity(self) -> CapacityManager:
+        if self.capacity is None:
+            raise RuntimeError("this simulator has no capacity manager")
+        return self.capacity
 
     def candidate_window(self) -> list[Job]:
-        """The scheduler's current candidate window, built from the live queue."""
+        """The scheduler's current candidate window, built from the live queue.
+
+        Only active servers count when deciding whether a job fits.
+        """
         return select_candidates(
             self.cluster.queued_jobs,
-            self.cluster.servers,
+            self.cluster.active_servers,
             self.candidate_limit,
             self.scheduler.candidate_rule,
         )
 
     def place(self, job: Job, server: Server, candidates: list[Job]) -> bool:
-        """Phase 2: apply one placement chosen from `candidates`.
+        """Phase 4: apply one placement chosen from `candidates`.
 
         Returns False, counting a rejected placement, if the job was not in the
-        window, the server is not in the cluster, or the server cannot fit it.
+        window, the server is not an active server of the cluster, or the
+        server cannot fit it.
         """
+        self._scaling_open = False
         if self._is_allowed(job, server, candidates) and self.cluster.place(
             job, server, self.current_time
         ):
@@ -369,20 +455,38 @@ class Simulator:
         self._log(self.current_time, message)
 
     def finish_tick(self) -> None:
-        """Phases 3 and 4: record metrics, advance running jobs, move to the next tick."""
+        """Phases 5-7: record metrics and energy, advance running jobs, move to the next tick.
+
+        Energy is charged here, once per tick, however many scheduling
+        decisions the tick contained.
+        """
+        self._scaling_open = False
         if self.record_events and self.cluster.queued_jobs:
             waiting = ", ".join(str(job.id) for job in self.cluster.queued_jobs)
             self._log(self.current_time, f"Waiting in queue: jobs {waiting}")
         self.metrics.record(self.cluster)
+        if self.capacity is not None:
+            self.capacity.record_tick()
+        if self.energy is not None:
+            self.energy.record(self.cluster.servers, self.current_time)
         self._advance_running_jobs()
         self.current_time += 1
 
     def finalise_metrics(self) -> SimulationMetrics:
-        """Record the run length and every unfinished job, and return the metrics."""
+        """Record the run length and every unfinished job, and return the metrics.
+
+        Servers still starting when the run ends stay in the capacity log as
+        `final_starting`; the energy they drew up to the end is already
+        counted.
+        """
         self.metrics.total_duration = self.current_time
         self.metrics.unfinished_jobs = (
             list(self.cluster.queued_jobs) + list(self.cluster.running_jobs) + list(self.pending_jobs)
         )
+        if self.capacity is not None:
+            self.capacity.finalise()
+        if self.energy is not None:
+            self.energy.finalise(self.cluster.servers)
         return self.metrics
 
     def _log(self, time: int, message: str) -> None:
@@ -405,7 +509,7 @@ class Simulator:
             candidates = self.candidate_window()
             if not candidates:
                 break
-            decision = self.scheduler.choose(candidates, self.cluster.servers)
+            decision = self.scheduler.choose(candidates, self.cluster.active_servers)
             if decision is None:
                 break
             job, server = decision
@@ -414,9 +518,9 @@ class Simulator:
 
     def _is_allowed(self, job: Job, server: Server, candidates: list[Job]) -> bool:
         # Identity checks, not ==: the scheduler may only pick a job it was
-        # shown and a server that belongs to this cluster.
+        # shown and an active server that belongs to this cluster.
         return any(job is c for c in candidates) and any(
-            server is s for s in self.cluster.servers
+            server is s for s in self.cluster.active_servers
         )
 
     def _advance_running_jobs(self) -> None:
