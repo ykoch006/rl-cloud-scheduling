@@ -287,7 +287,7 @@ def test_per_server_utilisation_covers_idle_partial_and_full_ticks():
 def test_reserved_cpu_time_over_a_complete_run_is_the_same_for_every_policy():
     # Why an always-on linear energy model cannot separate policies: once all
     # jobs finish, the CPU-time reserved equals sum(cpu x duration) whatever
-    # the schedule (docs/EXPERIMENT_PROTOCOL.md).
+    # the schedule.
     policies = PRIMARY_POLICIES | REFERENCE_POLICIES
     results = compare_policies("heavy", seeds=[0], horizon=100, policies=policies)
     jobs = results[0].metrics.completed_jobs

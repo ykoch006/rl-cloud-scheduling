@@ -80,7 +80,7 @@ with st.sidebar:
         min_servers = max_servers = server_count
         delay = defaults.startup_delay
     st.caption("Fixed keeps the initial servers active. Power is in normalised units "
-               "(idle 0.6, peak 1.0, starting 0.6); see docs/MODEL_ASSUMPTIONS.md.")
+               "(idle 0.6, peak 1.0, starting 0.6).")
     run = st.button("Run")
     reset = st.button("Reset")
 
@@ -131,8 +131,7 @@ st.dataframe(summarise([RunResult(result["policy"], result["seed"], metrics)], h
              hide_index=True)
 st.caption("Computed by evaluation.runner.summarise. 'LB' columns, SLA and lateness are lower "
            "bounds while any job is unfinished. Queue, CPU % and RAM % cover the arrival "
-           "horizon only and are relative to the active servers. See "
-           "docs/EXPERIMENT_PROTOCOL.md.")
+           "horizon only and are relative to the active servers.")
 
 st.header("Capacity and energy")
 st.dataframe(capacity_summary([RunResult(result["controller"], result["seed"], metrics)], horizon),

@@ -3,7 +3,7 @@
 Power is in normalised units, where 1.0 is one server's peak power, and
 energy is power x ticks. Neither is a physical quantity: they are not watts
 or kWh, and the price factor below is not money. They let configurations be
-compared on the same scale. See docs/MODEL_ASSUMPTIONS.md, Energy.
+compared on the same scale.
 
 An active server's power follows the linear model
 
@@ -91,8 +91,7 @@ class EnergyMeter:
 
     `record` is called once per tick after scheduling. Entry t of `energy` is
     E(t), the sum of every slot's power during tick t, and entry t of `cost`
-    is E(t) x price(t); with no price schedule the price is 1. The horizon,
-    drain and run windows are defined in docs/EXPERIMENT_PROTOCOL.md.
+    is E(t) x price(t); with no price schedule the price is 1.
     """
 
     model: EnergyModel

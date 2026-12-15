@@ -10,7 +10,7 @@ between lifecycle states:
 It never decides when to scale; that is the autoscaler's job
 (env/autoscaler.py). It validates every request against the capacity limits,
 the decision interval and the cooldown, so a faulty or learned controller
-cannot break them. See docs/DESIGN.md, Dynamic capacity and autoscaling.
+cannot break them.
 """
 
 from dataclasses import dataclass, field

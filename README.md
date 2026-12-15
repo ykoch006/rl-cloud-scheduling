@@ -30,8 +30,8 @@ Implemented:
   plus no-op), an action mask and a 47-value observation. Each simulated
   tick costs alpha × (queued jobs) + beta × (SLA lateness accrued that tick),
   with alpha = beta = 1 by default. An undiscounted complete episode
-  therefore returns minus (total waiting time + total SLA lateness). See
-  [docs/DESIGN.md](docs/DESIGN.md#reward). Replaying each heuristic through
+  therefore returns minus (total waiting time + total SLA lateness).
+  Replaying each heuristic through
   it reproduces the simulator's results exactly.
 - **Autoscaling and energy.** Server slots with stable ids move between
   inactive, starting and active states (`env/capacity.py`); the simulator
@@ -48,22 +48,26 @@ Implemented:
   2 servers of 2 CPU / 2 RAM units, 8 jobs per episode of four types
   (1 or 2 units, 1 or 3 ticks) and a candidate window of 2. Rewards are
   per tick and discounted per elapsed tick, so steps covering zero or
-  several ticks are handled exactly. It is a pilot for the learning
-  pipeline, not a result for the full-scale comparison. In the pilot runs
-  it beat random-valid, FCFS-backfill and best-fit but not SJF.
+  several ticks are handled exactly. Six agents (seeds 0–5, 100,000
+  episodes each) were evaluated once on 200 held-out test workloads: mean
+  total waiting time 4.5992 ticks (sample sd 0.0201), 13.79% below
+  random-valid, 11.98% below FCFS-backfill and 11.21% below best-fit, and
+  comparable to SJF (0.24% lower, not tested statistically). These results
+  are for the simplified problem only, not the full-scale comparison.
 - **Dashboard.** `dashboard.py` is a Streamlit interface with three views.
   Simulator runs one heuristic on one generated workload, with fixed
   capacity or threshold autoscaling, and shows its outcome, server counts,
   scaling events, energy, per-server allocation and job placements.
   Scalability experiments plots saved benchmark results without re-running
-  them. RL training trains the tabular Q-learning agent in the background
-  with live progress and a learning curve, validates it periodically,
-  saves the best validated Q-table with its settings and Git commit, and
-  evaluates it on the final-test workloads only on request.
+  them. RL training trains the tabular Q-learning agent in the background,
+  as a single run or a batch of agent seeds, with live progress and
+  learning curves, validates it periodically, and saves the best validated
+  Q-table with its settings and Git commit. Saved checkpoints, including
+  those of earlier sessions, are evaluated on the final-test workloads only
+  on request.
 
 The autoscaling infrastructure was brought forward, ahead of the RL agents,
-without changing the research objectives or the planned comparisons
-([docs/EXPERIMENT_PROTOCOL.md](docs/EXPERIMENT_PROTOCOL.md)).
+without changing the research objectives or the planned comparisons.
 
 The Q-learning prototype uses its own workload generator and seed ranges,
 separate from the full-scale experiments (`SEED_RANGES` in
@@ -78,15 +82,6 @@ unrelated workloads.
 Not yet implemented: the stress workload profile, DQN and PPO agents for
 the full-scale scheduling environment, and the joint scheduling and
 autoscaling environment.
-
-## Documentation
-
-| File | Contents |
-|---|---|
-| [docs/DESIGN.md](docs/DESIGN.md) | Simulation loop, scheduler interface, candidate window, policy definitions, workload generator, Gymnasium environment, server lifecycle, autoscaling, energy accounting, future joint environment |
-| [docs/MODEL_ASSUMPTIONS.md](docs/MODEL_ASSUMPTIONS.md) | Time model, every parameter labelled SOURCE / DERIVED / ASSUMPTION, expected loads, capacity, controller and energy parameters |
-| [docs/EXPERIMENT_PROTOCOL.md](docs/EXPERIMENT_PROTOCOL.md) | How policies and capacity controllers are compared, metric definitions, measurement windows, seeds, aggregation over seeds |
-| [docs/RESULTS.md](docs/RESULTS.md) | Results obtained so far, with the commands that reproduce them |
 
 ## Architecture
 
@@ -113,7 +108,6 @@ evaluation/run_details.py  Per-job and per-server tables of one run, for the das
 dashboard.py             Streamlit dashboard
 dashboard_benchmarks.py  Dashboard view of saved scalability results
 tests/                   pytest suite
-docs/                    Design, assumptions, protocol and results
 main.py                  Deterministic demo, or a stochastic workload summary
 ```
 
@@ -125,8 +119,7 @@ at a time, with the window refreshed after each placement. Metrics and
 energy are recorded, and running jobs then advance by one tick. The
 simulator rejects any placement outside the window or the active servers,
 and any scaling request that breaks the capacity rules, so every policy
-works with the same information. See [docs/DESIGN.md](docs/DESIGN.md) for
-details.
+works with the same information.
 
 ## Setup
 
@@ -178,8 +171,7 @@ Each column is computed per seed and then averaged over seeds. Queue length
 and utilisation cover the arrival horizon only, and unfinished jobs are
 reported next to the waiting times. `--sla-slowdown` changes the SLA
 deadline factor (default 3). For bursty workloads the runner also
-prints the mean queue length across the burst cycle. Column definitions are
-in [docs/EXPERIMENT_PROTOCOL.md](docs/EXPERIMENT_PROTOCOL.md).
+prints the mean queue length across the burst cycle.
 
 **Compare fixed capacity with threshold autoscaling.** Both run
 FCFS-backfill on the same workloads, with ten server slots, five active at
@@ -193,8 +185,7 @@ python -m evaluation.autoscaling --workloads bursty --seeds 0 1 2 --startup-dela
 
 `--help` lists the capacity, timing, threshold and price options.
 `--mode` (development, validation or final) restricts seeds to 0–999,
-10000–10099 or 20000–20099; final-test seeds run only with `--mode final`. Energy is in normalised units, not kWh; see
-[docs/EXPERIMENT_PROTOCOL.md](docs/EXPERIMENT_PROTOCOL.md#autoscaling-comparison).
+10000–10099 or 20000–20099; final-test seeds run only with `--mode final`. Energy is in normalised units, not kWh.
 
 **Scalability benchmark.** Scenarios vary cluster size, mean load, burst
 intensity and candidate window at fixed job sizes. Each run is a separate
@@ -258,10 +249,33 @@ gamma, epsilon schedule, agent seed and validation interval, then press
 Start training. Training runs in the background; the best Q-table on the
 validation workloads and `training.json` (Git commit, settings, seed
 conventions, training time, curves) are saved to
-`results/rl_training/<run>/`. Final-test workloads are used only when
-"Evaluate best checkpoint on test workloads" is pressed. Training episode i
-uses workload seed i; validation and test seeds are fixed, disjoint ranges
-in `agents/q_learning.py`.
+`results/rl_training/<run>/`. Choose Batch and give agent seeds such as
+`0,1,2,3,4,5` to train one agent per seed in turn with the same settings;
+the batch shows a summary table and the validation curve as mean ± sample
+standard deviation over the finished agents. Stopping keeps every saved run.
+Training episode i uses workload seed i; validation and test seeds are
+fixed, disjoint ranges in `agents/q_learning.py`.
+
+Final-test workloads are used only on request: with "Evaluate best
+checkpoint on test workloads" after a single run, or in the "Evaluate saved
+checkpoints" tab, which lists the saved runs with their settings and
+validation results, preselects the latest finished run of each agent seed
+and warns about repeated seeds or differing settings. `agents/batch_evaluation.py`
+does the same from the command line:
+
+```bash
+python -m agents.batch_evaluation --list
+python -m agents.batch_evaluation <run> [<run> ...]
+```
+
+Each evaluation runs the greedy policies and the heuristics on the same
+test workloads and is saved to a new folder,
+`results/rl_training/evaluations/<time>/`: per-agent results, mean and
+sample standard deviation over agents, differences from each heuristic
+(absolute and as a percentage) and per-workload results for paired
+comparisons, as CSV and JSON. Training results are never changed, and a
+checkpoint evaluated before is evaluated again only with `--allow-repeat`
+(or the matching checkbox).
 
 ## Tests
 
@@ -293,8 +307,7 @@ trace of every job's server, start time and completion time.
   Alibaba cluster trace, is planned.
 - Results are descriptive means over a few seeds. Paired statistical
   comparisons have not been carried out yet.
-- Large-CPU jobs can be starved under heavy load (waits over 500 ticks); see
-  docs/RESULTS.md.
+- Large-CPU jobs can be starved under heavy load (waits over 500 ticks).
 - CPU and RAM demands are sampled independently, and SJF assumes it knows
   each job's exact duration.
 - SLA deadlines are a modelling assumption (k = 3) used for evaluation and

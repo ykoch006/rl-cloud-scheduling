@@ -7,3 +7,4 @@ venv/
 supervisor_summary_*.md
 results/
 /.claude/
+/docs/

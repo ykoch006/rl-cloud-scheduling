@@ -10,7 +10,9 @@ pytest.importorskip("plotly")
 
 import dashboard_training  # noqa: E402
 from agents import q_learning as ql  # noqa: E402
-from dashboard_training import _run_in_background, evaluate_on_test, new_run  # noqa: E402
+from dashboard_training import (  # noqa: E402
+    _run_in_background, evaluate_on_test, new_batch, new_run, parse_seeds, run_batch,
+    summary_table, validation_curves)
 from evaluation.host import code_version  # noqa: E402
 
 DASHBOARD = Path(__file__).parent.parent / "dashboard.py"
@@ -76,6 +78,76 @@ def test_a_failure_is_recorded_instead_of_raised(tmp_path):
     assert json.loads((tmp_path / "training.json").read_text())["status"] == "failed"
 
 
+def test_seed_lists_are_parsed_and_checked():
+    assert parse_seeds("0, 1,2,") == [0, 1, 2]
+    for text in ("", "0,0", "-1", "a,b"):
+        with pytest.raises(ValueError):
+            parse_seeds(text)
+
+
+def test_a_batch_trains_each_seed_like_a_single_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard_training, "RESULTS", tmp_path)
+    config = {key: value for key, value in CONFIG.items() if key != "seed"}
+    batch = new_batch(config, [3, 5])
+    run_batch(batch)
+
+    assert batch["status"] == "finished"
+    assert [run["config"]["seed"] for run in batch["runs"]] == [3, 5]
+    assert len({run["out"] for run in batch["runs"]}) == 2
+    single = new_run({**config, "seed": 5}, tmp_path / "single")
+    _run_in_background(single)
+    assert batch["runs"][1]["returns"] == single["returns"]     # independent of seed 3
+    assert batch["runs"][1]["best_score"] == single["best_score"]
+    for run in batch["runs"]:
+        saved = json.loads((run["out"] / "training.json").read_text())
+        assert saved["batch"] == {"id": batch["id"], "seeds": [3, 5]}
+        assert saved["agent_seed"] == run["config"]["seed"] and saved["test"] == {}
+        assert (run["out"] / "q_table_best.json").exists()
+
+
+def test_stopping_a_batch_keeps_finished_agents_and_starts_no_more(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard_training, "RESULTS", tmp_path)
+    train = dashboard_training.train_q_learning
+
+    def train_then_press_stop(run):
+        train(run)
+        run["stop"].set()
+    monkeypatch.setattr(dashboard_training, "train_q_learning", train_then_press_stop)
+    batch = new_batch({key: value for key, value in CONFIG.items() if key != "seed"}, [0, 1, 2])
+    run_batch(batch)
+
+    assert batch["status"] == "stopped" and len(batch["runs"]) == 1
+    assert batch["runs"][0]["status"] == "finished"
+    assert [p.parent for p in tmp_path.glob("*/q_table_best.json")] == [batch["runs"][0]["out"]]
+
+
+def test_summary_and_aggregate_curve_use_finished_agents_only():
+    def run(seed, status, curve):
+        return {"config": {"seed": seed}, "status": status, "best_score": max(s for _, s in curve),
+                "best_episode": 10, "elapsed": 2.0, "validation": curve}
+    runs = [run(0, "finished", [(10, -5.0), (20, -4.0)]),
+            run(1, "finished", [(10, -6.0), (20, -5.0)]),
+            run(2, "stopped", [(10, -9.0)])]
+
+    table = summary_table(runs).set_index("agent seed")
+    assert table.loc["mean", "best validation waiting time"] == pytest.approx(4.5)
+    assert table.loc["sample std", "best validation waiting time"] == pytest.approx(
+        np.std([4, 5], ddof=1))
+    episodes, mean, std, count = validation_curves(runs)
+    assert episodes == [10, 20] and count == 2
+    assert mean == pytest.approx([5.5, 4.5]) and std == pytest.approx([np.std([5, 6], ddof=1)] * 2)
+
+
+def evaluate_button(app):
+    return next(b for b in app.button if b.label.startswith("Evaluate best"))
+
+
+def wait_for(batch):
+    deadline = time.monotonic() + 60
+    while batch["status"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.1)
+
+
 def test_dashboard_starts_training_and_shows_the_test_comparison(tmp_path, monkeypatch):
     monkeypatch.setattr(dashboard_training, "RESULTS", tmp_path)
     monkeypatch.setattr(ql, "TEST_SEEDS", STAND_IN_TEST_SEEDS)
@@ -86,22 +158,50 @@ def test_dashboard_starts_training_and_shows_the_test_comparison(tmp_path, monke
     start, stop = app.sidebar.button
     assert stop.disabled
 
-    app.sidebar.number_input[0].set_value(40)
-    app.sidebar.number_input[4].set_value(20)
+    app.number_input(key="episodes").set_value(40)
+    app.number_input(key="eval_every").set_value(20)
     start.click().run()
-    run = dashboard_training._current()["run"]
-    deadline = time.monotonic() + 60
-    while run["status"] == "running" and time.monotonic() < deadline:
-        time.sleep(0.1)
+    batch = dashboard_training._current()["batch"]
+    wait_for(batch)
     app.run()
 
-    assert run["status"] == "finished" and not app.exception and not app.dataframe
-    def evaluate_button():
-        return next(b for b in app.button if b.label.startswith("Evaluate"))
-
-    assert not evaluate_button().disabled
-    evaluate_button().click().run()
-    assert len(app.dataframe[0].value) == 5
-    assert evaluate_button().disabled
+    run, = batch["runs"]
+    assert run["status"] == "finished" and not app.exception and not app.tabs[0].dataframe
+    assert not evaluate_button(app).disabled
+    evaluate_button(app).click().run()
+    assert len(app.tabs[0].dataframe[0].value) == 5
+    assert evaluate_button(app).disabled
     assert [p.parent for p in tmp_path.glob("*/q_table_best.json")] == [run["out"]]
+    dashboard_training._current().clear()
+
+
+def test_dashboard_trains_a_batch_and_evaluates_the_saved_checkpoints(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard_training, "RESULTS", tmp_path)
+    monkeypatch.setattr(ql, "TEST_SEEDS", STAND_IN_TEST_SEEDS)
+    dashboard_training._current().clear()
+    app = AppTest.from_file(str(DASHBOARD), default_timeout=60).run()
+    app.sidebar.radio[0].set_value("RL training").run()
+    app.number_input(key="episodes").set_value(40)
+    app.number_input(key="eval_every").set_value(20)
+    app.radio(key="mode").set_value("Batch").run()
+    app.text_input(key="seeds").set_value("0,1").run()
+    app.sidebar.button[0].click().run()
+    batch = dashboard_training._current()["batch"]
+    wait_for(batch)
+    app.run()
+
+    assert batch["status"] == "finished" and not app.exception
+    summary = app.tabs[0].dataframe[0].value
+    assert list(summary["agent seed"]) == ["0", "1", "mean", "sample std"]
+    assert not any(b.label.startswith("Evaluate best") for b in app.button)
+
+    assert app.multiselect(key="checkpoints").value == [run["out"].name for run in batch["runs"]]
+    evaluate = next(b for b in app.button if b.label.startswith("Evaluate selected"))
+    evaluate.click().run()
+    assert not app.exception
+    out, = (tmp_path / "evaluations").iterdir()
+    assert (out / "per_workload.csv").exists()
+    # Evaluating the same checkpoints again needs an explicit confirmation.
+    evaluate = next(b for b in app.button if b.label.startswith("Evaluate selected"))
+    assert evaluate.disabled and app.checkbox(key="allow-repeat")
     dashboard_training._current().clear()

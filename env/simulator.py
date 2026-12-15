@@ -33,7 +33,7 @@ class Scheduler(Protocol):
 
 
 # Slowdown factor k of the SLA deadline, arrival + k x duration. A modelling
-# assumption for evaluation only, not a measured SLA (docs/MODEL_ASSUMPTIONS.md).
+# assumption for evaluation only, not a measured SLA.
 SLA_SLOWDOWN = 3
 
 

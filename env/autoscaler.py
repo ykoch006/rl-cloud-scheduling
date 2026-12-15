@@ -58,7 +58,7 @@ class FixedCapacityController:
 
 @dataclass(frozen=True)
 class ThresholdConfig:
-    """Thresholds of ThresholdController. Provisional values; see docs/MODEL_ASSUMPTIONS.md."""
+    """Thresholds of ThresholdController. Provisional values."""
 
     scale_up_utilisation: float = 0.80
     scale_up_backlog: float = 1.0
@@ -79,8 +79,7 @@ class ThresholdConfig:
 class ThresholdController:
     """Reactive threshold autoscaling: add a server under pressure, remove one when demand is low.
 
-    The rules are defined in docs/DESIGN.md (Controller interface). Each
-    recent measurement is first re-expressed on the servers active now,
+    Each recent measurement is first re-expressed on the servers active now,
     using the number active when it was taken. Servers that are still
     starting count as provisioned capacity when scaling up.
     An action the capacity manager would refuse is not requested. It keeps a

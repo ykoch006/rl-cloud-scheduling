@@ -119,10 +119,7 @@ def _percent(value: float | None) -> float | None:
 
 
 def capacity_summary(results: list[RunResult], horizon: int) -> list[dict]:
-    """One row per controller: energy and capacity columns, computed per seed then averaged.
-
-    Column definitions are in docs/EXPERIMENT_PROTOCOL.md (Autoscaling comparison).
-    """
+    """One row per controller: energy and capacity columns, computed per seed then averaged."""
     rows = []
     for controller in dict.fromkeys(r.policy for r in results):
         runs = [r.metrics for r in results if r.policy == controller]

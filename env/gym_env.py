@@ -4,8 +4,7 @@ One `step` is one scheduling decision, exactly as a heuristic's `choose` call
 is one decision inside `Simulator._apply_schedule`. The environment drives the
 simulator through the same phases (`start_tick`, `candidate_window`, `place`,
 `finish_tick`), so placements, metrics and event logs are produced by the
-same code that runs the heuristics. See docs/DESIGN.md for the timing rules
-and the reward definition.
+same code that runs the heuristics.
 """
 
 import gymnasium as gym
@@ -79,7 +78,7 @@ class CloudSchedulingEnv(gym.Env):
     where Q(t) is the number of queued jobs and O(t) the SLA lateness that
     unfinished jobs accrue during the tick. A step's reward is minus the cost
     of the ticks it covers, minus invalid_action_penalty if the placement was
-    rejected (docs/DESIGN.md, Reward).
+    rejected.
     """
 
     metadata = {"render_modes": []}
@@ -282,13 +281,13 @@ class CloudSchedulingEnv(gym.Env):
     # --- Observation and info ------------------------------------------------
 
     def _observation(self) -> np.ndarray:
-        """A new array each call, laid out as described in docs/DESIGN.md."""
+        """A new array each call."""
         sim = self.simulator
         obs = np.zeros(OBSERVATION_SIZE, dtype=np.float32)
         for j, server in enumerate(sim.cluster.servers):
             remaining = [job.remaining_time for job in server.running_jobs]
             # max(0, ...) only removes floating-point noise of about 1e-14 left
-            # by a placement that fills a server exactly (docs/MODEL_ASSUMPTIONS.md).
+            # by a placement that fills a server exactly.
             obs[j * SERVER_FEATURES:(j + 1) * SERVER_FEATURES] = (
                 max(0.0, server.available_cpu) / server.cpu_capacity,
                 max(0.0, server.available_memory) / server.memory_capacity,

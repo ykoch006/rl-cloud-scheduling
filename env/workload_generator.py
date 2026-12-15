@@ -14,7 +14,7 @@ The result is a tuple of immutable `JobSpec`s. Use
 simulation run.
 
 All default parameter values are provisional development assumptions, not
-measured cloud statistics. See docs/MODEL_ASSUMPTIONS.md.
+measured cloud statistics.
 """
 
 import math
@@ -38,7 +38,7 @@ REFERENCE_SERVER_COUNT = 5
 # (scope §7.1 provisional value). Used by the runner and the Gymnasium env.
 DEFAULT_DRAIN = 500
 
-# Workload seed ranges (docs/EXPERIMENT_PROTOCOL.md, Seeds). Training and
+# Workload seed ranges. Training and
 # development pilots use the first, tuning decisions are checked on the
 # second, and the third is used only for the final evaluation.
 SEED_RANGES = {
@@ -320,8 +320,7 @@ def generate_workload(config: WorkloadConfig) -> tuple[JobSpec, ...]:
 # Profiles differ only in arrival rate (expected jobs per timestep). The rates
 # were chosen so the expected CPU offered load on the 5-server reference
 # cluster falls inside the scope's target bands (light 40-50%, medium 65-75%,
-# heavy 85-95%). They are development targets, not measured cloud load levels;
-# see docs/MODEL_ASSUMPTIONS.md.
+# heavy 85-95%). They are development targets, not measured cloud load levels.
 PROFILE_ARRIVAL_RATES: dict[str, float] = {
     "light": 1.6,
     "medium": 2.5,
